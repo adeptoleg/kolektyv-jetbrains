@@ -1,0 +1,1138 @@
+package dev.kolektyv.phpstorm
+
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.ComboBox
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.ui.JBColor
+import com.intellij.ui.JBSplitter
+import com.intellij.ui.SimpleListCellRenderer
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.JBTextField
+import com.intellij.ui.components.panels.VerticalLayout
+import com.intellij.util.concurrency.AppExecutorUtil
+import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
+import java.awt.BorderLayout
+import java.awt.Component
+import java.awt.FlowLayout
+import java.awt.KeyboardFocusManager
+import java.awt.Point
+import java.nio.file.Path
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Future
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import javax.swing.DefaultComboBoxModel
+import javax.swing.JButton
+import javax.swing.JEditorPane
+import javax.swing.JPanel
+import javax.swing.SwingUtilities
+import javax.swing.event.HyperlinkEvent
+import javax.swing.text.DefaultCaret
+import javax.swing.text.html.HTML
+import javax.swing.text.html.HTMLDocument
+
+/**
+ * Content of the tool window «Колектив»: task picker, task header with nodes and decisions, open questions,
+ * live feed and the message field.
+ *
+ * Polling budget: a clock ([clockTick], every [PollIntervals.TICK_MS]) asks the shared [PollScheduler] of the
+ * project ([CollectivePoller]) which requests are due. [cardExecutor] runs [cardTick] (task list every 60 s, cards
+ * of the other active tasks every 30 s); [selectedExecutor] runs [selectedCardTick] and [feedExecutor] runs [feedTick]
+ * (card and feed of the selected task every 5 s), so no slow request delays another kind. A busy executor gets no new
+ * work at a tick.
+ * Actions run on pooled threads. Swing is changed only in [ui] (invokeLater). The panel polls only while the
+ * tool window is visible ([setActive], called by [CollectivePoller]) and stops for good in [dispose].
+ *
+ * Repaint: each UI part (picker, header, decisions, nodes, questions, feed) changes only when its model differs
+ * from the shown model ([CardViews.changed], [ViewChanges]). Components are reused by key, so the typed text, the
+ * focus and the feed scroll position stay.
+ *
+ * Connection generation ([CollectiveConnection]): a change of the server URL or the token drops the whole panel
+ * state ([resetConnection]) and every result or queued action made for the previous connection.
+ */
+class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Disposable {
+    private val poller = CollectivePoller.getInstance(project)
+    private val cardExecutor = AppExecutorUtil.createBoundedScheduledExecutorService("Kolektyv poll", 1)
+    private val feedExecutor = AppExecutorUtil.createBoundedScheduledExecutorService("Kolektyv feed", 1)
+    /** Card of the selected task: its own thread, so a slow feed request never delays the card (and the reverse). */
+    private val selectedExecutor = AppExecutorUtil.createBoundedScheduledExecutorService("Kolektyv selected", 1)
+    // Written on the clock thread and on the EDT (cancel on hide).
+    @Volatile private var clockFuture: ScheduledFuture<*>? = null
+    @Volatile private var cardJob: Future<*>? = null
+    @Volatile private var feedJob: Future<*>? = null
+    @Volatile private var selectedJob: Future<*>? = null
+
+    @Volatile private var disposed = false
+    @Volatile private var active = false
+    /** Changes on each show / hide; a poll started in an older generation issues no request and applies no result. */
+    @Volatile private var visibleGen = 0L
+    /**
+     * The selected task, its selection generation and the connection generation it was selected in; one object so
+     * the poll thread reads all of them consistently. A selection of an older connection is never polled.
+     */
+    private data class Selection(val taskId: String?, val gen: Long, val conn: Long)
+
+    @Volatile private var selection = Selection(null, 0, 0)
+    private val selectedTaskId: String? get() = selection.taskId
+
+    private val connections get() = CollectiveConnection.generations
+
+    /**
+     * A new connection generation (Settings → Apply, or a read that sees another URL or token) clears the shown data
+     * at once, also while the window is hidden: no poll has to read the new settings first.
+     */
+    private val removeConnectionListener = connections.addListener { gen -> ui { resetConnection(gen) } }
+
+    // Card-thread state (used only on [cardExecutor]).
+    /** Connection generation and start time of the last polling `GET /api/v1/status` (see [awaitStatusBudget]). */
+    private var statusStart: Pair<Long, Long>? = null
+
+    // Feed-thread state (used only on [feedExecutor]).
+    private var feedConn = 0L
+    private var cursor = FeedCursor()
+    private var cursorGen = -1L
+
+    // EDT state.
+    /** The connection generation the UI shows. */
+    private var uiConn = 0L
+    /** Feed events that arrived while the window was hidden; the next visible poll delivers them. */
+    private val pendingFeed = mutableListOf<FeedEvent>()
+    /** Selection generation of [pendingFeed]. */
+    private var pendingFeedSel = -1L
+    /** Polling status of the card thread, of the selected card thread and of the feed thread; shown in [statusLine]. */
+    private var cardsStatus: String? = null
+    private var selectedStatus: String? = null
+    private var feedStatus: String? = null
+    /** Result of the last user action; separate from the polling status (see [ActionStatus]). */
+    private val actionStatus = ActionStatus()
+    /** Result ID of the newest started action; an older action's result does not reach [actionStatus]. */
+    private var actionSeq = 0L
+    private val actionLine = JBLabel()
+    private val actionRow = JPanel(BorderLayout(JBUI.scale(4), 0))
+    private val pickerModel = DefaultComboBoxModel<TaskSummary>()
+    private val picker = ComboBox(pickerModel)
+    private var updatingPicker = false
+    /** Card summaries accepted after the last task list snapshot; a reopened window applies them. */
+    private val pickerOverrides = PickerOverrides()
+    private val statusLine = JBLabel()
+    private val header = JBLabel()
+    private val decisionsPanel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0))
+    private val nodesPanel = JPanel(VerticalLayout(JBUI.scale(2)))
+    private val questionsPanel = JPanel(VerticalLayout(JBUI.scale(4)))
+    /** Reused components by key: a rebuilt part keeps the typed text, the enabled state and the focus. */
+    private val answerFields = mutableMapOf<String, JBTextField>()
+    private val answerButtons = mutableMapOf<String, JButton>()
+    private val questionPanes = mutableMapOf<String, JEditorPane>()
+    /** Decision buttons by "<in-flight key>|<decision>". */
+    private val decisionButtons = mutableMapOf<String, JButton>()
+    private val feedPane = htmlPane()
+    private val feedScroll = JBScrollPane(feedPane)
+    private val feedLines = ArrayDeque<String>()
+    /** Sequence number of the next feed line; the line ids ([feedLineId]) stay the same when older lines are trimmed. */
+    private var feedNextSeq = 0L
+    private val messageField = JBTextField()
+    private val sendButton = JButton("Надіслати")
+    /** Tasks with a message request in flight; the message field is locked only while such a task is selected. */
+    private val messagesInFlight = mutableSetOf<String>()
+    /** Message drafts of the tasks that are not selected, by task id. */
+    private val drafts = mutableMapOf<String, String>()
+    /** Decision targets ("task:<id>" / "node:<id>") with a request in flight; their buttons stay disabled. */
+    private val decisionsInFlight = mutableSetOf<String>()
+    private val answersInFlight = mutableSetOf<String>()
+    private var currentCard: TaskCard? = null
+    /** The card model that the UI shows; null before the first render. */
+    private var shownView: CardView? = null
+
+    init {
+        picker.renderer = SimpleListCellRenderer.create("Задач немає") { it.label }
+        picker.addActionListener { if (!updatingPicker) onSelectionChanged() }
+        val refresh = JButton("Оновити").apply { addActionListener { pollNow() } }
+        val dismiss = JButton("Закрити").apply {
+            toolTipText = "Сховати результат дії"
+            addActionListener {
+                actionStatus.dismiss()
+                renderAction()
+            }
+        }
+        actionRow.add(actionLine, BorderLayout.CENTER)
+        actionRow.add(dismiss, BorderLayout.EAST)
+        val lines = JPanel(VerticalLayout(JBUI.scale(2))).apply {
+            add(statusLine)
+            add(actionRow)
+        }
+        val top = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
+            add(picker, BorderLayout.CENTER)
+            add(refresh, BorderLayout.EAST)
+            add(lines, BorderLayout.SOUTH)
+        }
+
+        val info = JPanel(VerticalLayout(JBUI.scale(6))).apply {
+            border = JBUI.Borders.empty(4)
+            add(header)
+            add(decisionsPanel)
+            add(nodesPanel)
+            add(questionsPanel)
+        }
+
+        sendButton.addActionListener { sendMessage() }
+        messageField.emptyText.text = "Повідомлення в кімнату задачі"
+        messageField.addActionListener { sendMessage() }
+        val messageRow = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
+            add(messageField, BorderLayout.CENTER)
+            add(sendButton, BorderLayout.EAST)
+        }
+        // The text update never moves the view: [renderFeed] keeps the scroll position itself.
+        (feedPane.caret as? DefaultCaret)?.updatePolicy = DefaultCaret.NEVER_UPDATE
+        val feed = JPanel(BorderLayout()).apply {
+            add(feedScroll, BorderLayout.CENTER)
+            add(messageRow, BorderLayout.SOUTH)
+        }
+
+        val splitter = JBSplitter(true, 0.45f).apply {
+            firstComponent = JBScrollPane(info)
+            secondComponent = feed
+        }
+        add(top, BorderLayout.NORTH)
+        add(splitter, BorderLayout.CENTER)
+        showCard(null)
+        renderAction()
+    }
+
+    /**
+     * Starts the polling when the tool window is visible and stops it when hidden. Call on the EDT, only from
+     * [CollectivePoller] (it stops the background poll first, so the two never poll at the same time). [owner] is the
+     * ownership generation of the new polling mode; it is also the visibility generation of the polls of this panel.
+     */
+    fun setActive(visible: Boolean, owner: Long) {
+        if (disposed || visible == active) return
+        visibleGen = owner
+        active = visible
+        if (visible) {
+            // Settings → Apply can publish a new connection while the window is hidden and no poll read it yet:
+            // the card, the feed and the picker of the old connection are dropped before the window shows them.
+            resetConnection(connections.current)
+            showLastTaskList()
+            poller.pollSelectedNow()
+            clockFuture = AppExecutorUtil.getAppScheduledExecutorService()
+                .scheduleWithFixedDelay(::clockTick, 0, PollIntervals.TICK_MS, TimeUnit.MILLISECONDS)
+        } else {
+            cancelPolls()
+        }
+    }
+
+    /** EDT: shows the task list that the background poll (or an earlier visible poll) loaded, before the first tick. */
+    private fun showLastTaskList() {
+        val s = poller.lastTaskList ?: return
+        if (!connections.isCurrent(s.gen) || CollectiveSettings.getInstance().serverUrl != s.url) return
+        resetConnection(s.gen)
+        if (uiConn == s.gen) setPickerEntries(pickerOverrides.apply(s, s.entries))
+    }
+
+    /** Cancels the clock and the poll jobs. Interrupts the running requests; the visibility generation stops the rest. */
+    private fun cancelPolls() {
+        clockFuture?.cancel(false)
+        clockFuture = null
+        cardJob?.cancel(true)
+        cardJob = null
+        feedJob?.cancel(true)
+        feedJob = null
+        selectedJob?.cancel(true)
+        selectedJob = null
+    }
+
+    /** The poll executors of the window polling: [CollectivePoller] waits for them before the background poll starts. */
+    fun pollExecutors(): List<ExecutorService> = listOf(cardExecutor, selectedExecutor, feedExecutor)
+
+    override fun dispose() {
+        disposed = true
+        active = false
+        removeConnectionListener()
+        cancelPolls()
+        cardExecutor.shutdownNow()
+        feedExecutor.shutdownNow()
+        selectedExecutor.shutdownNow()
+    }
+
+    /** EDT: polls the selected task (card and feed) at once; the other requests keep their budget. */
+    private fun pollNow() {
+        if (disposed || !active) return
+        poller.pollSelectedNow()
+        AppExecutorUtil.getAppScheduledExecutorService().execute(::clockTick)
+    }
+
+    // ---- polling (poll threads) ----
+
+    /** True while the poll of the visibility generation [gen] runs and still owns the shared poll state. */
+    private fun isLive(gen: Long): Boolean = !disposed && active && visibleGen == gen && poller.owns(gen)
+
+    /**
+     * Clock thread (never blocks): hands a tick to each free executor. Each tick reads and syncs the connection
+     * first and asks the scheduler which requests are due only after that, so a new connection never resets a
+     * reservation that this tick made (see [cardTick]).
+     *
+     * The selected task is planned here (the plan does not block): its card ([selectedCardTick]) and its feed
+     * ([feedTick]) then run on their own threads, so a slow feed request never delays the card and the reverse.
+     * A thread that is still busy skips this slot; when both are busy nothing is reserved.
+     */
+    private fun clockTick() {
+        val gen = visibleGen
+        if (!isLive(gen)) return
+        val sel = selection
+        try {
+            if (cardJob?.isDone != false) cardJob = cardExecutor.submit { cardTick(gen) }
+            val selectedFree = selectedJob?.isDone != false
+            val feedFree = feedJob?.isDone != false
+            if (sel.taskId != null && (selectedFree || feedFree) &&
+                poller.plan(gen, PollMode.WINDOW, sel.taskId, cardThreadFree = false, feedThreadFree = true).selected != null
+            ) {
+                if (selectedFree) selectedJob = selectedExecutor.submit { selectedCardTick(gen, sel) }
+                if (feedFree) feedJob = feedExecutor.submit { feedTick(gen, sel) }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // Disposed meanwhile.
+        }
+    }
+
+    /**
+     * Card thread: waits until [PollIntervals.STATUS_MS] passed since the previous polling `GET /api/v1/status` of
+     * the connection [c] (the scheduler tolerance can make the list due a little early), then records the start.
+     */
+    private fun awaitStatusBudget(gen: Long, c: Connection) {
+        val last = statusStart?.takeIf { it.first == c.gen }?.second
+        val wait = StatusGate.waitMs(last, now())
+        if (wait > 0) {
+            try {
+                Thread.sleep(wait)
+            } catch (_: InterruptedException) {
+                throw PollStopped()
+            }
+        }
+        ensureLive(gen, c)
+        statusStart = c.gen to now()
+    }
+
+    private fun now(): Long = System.nanoTime() / 1_000_000
+
+    /**
+     * Call before each request of a tick: stops the tick when the window was hidden or when the settings no longer
+     * give the connection [c] (it re-reads the URL and the token, so a newer connection gets its generation now).
+     */
+    private fun ensureLive(gen: Long, c: Connection) {
+        if (!isLive(gen) || readConnection().gen != c.gen) throw PollStopped()
+    }
+
+    /**
+     * Poll or action thread: re-reads the URL and the token after a response and before its delivery. A settings
+     * change made while the request was in flight (also a token-only change at the same URL) has a newer generation
+     * (Settings → Apply bumps it at once), so the EDT drops the old result.
+     * A failed token read keeps [c] only while its generation and URL are still the current ones.
+     */
+    private fun stillCurrent(c: Connection): Boolean = try {
+        readConnection().gen == c.gen
+    } catch (e: CredentialReadFailed) {
+        e.conn == c.gen && e.url == c.url
+    }
+
+    /** As [ensureLive], and also stops the feed tick when the user selected another task. */
+    private fun ensureFeed(gen: Long, c: Connection, sel: Selection) {
+        ensureLive(gen, c)
+        if (selection.gen != sel.gen) throw PollStopped()
+    }
+
+    /** EDT: true while [c] is the connection of the UI, the newest connection, and still has the URL of the settings. */
+    private fun isCurrentConn(c: Connection): Boolean =
+        uiConn == c.gen && connections.isCurrent(c.gen) && CollectiveSettings.getInstance().serverUrl == c.url
+
+    /** Applies [block] on the EDT only when the visibility generation [gen] and the connection [c] are current. */
+    private fun uiLive(gen: Long, c: Connection, block: () -> Unit) {
+        if (!isLive(gen) || !stillCurrent(c)) return
+        ui { if (isLive(gen) && isCurrentConn(c)) block() }
+    }
+
+    /** As [uiLive], and also only while [sel] is still the selection. */
+    private fun uiFeed(gen: Long, c: Connection, sel: Selection, block: () -> Unit) {
+        uiLive(gen, c) { if (selection.gen == sel.gen) block() }
+    }
+
+    private fun readConnection(): Connection {
+        val c = CollectiveConnection.read()
+        // Not gated by visibility: the UI of an old connection must be cleared also while the window is hidden.
+        if (c.gen > 0) ui { resetConnection(c.gen) }
+        return c
+    }
+
+    /**
+     * Card thread: the task list and the cards of the other active tasks, as the scheduler says. The plan is made
+     * after [CollectivePoller.sync], so the reservation belongs to the connection of this tick.
+     */
+    private fun cardTick(gen: Long) {
+        if (!isLive(gen)) return
+        var conn: Connection? = null
+        try {
+            val c = readConnection()
+            conn = c
+            if (!poller.sync(c.gen)) return
+            ensureLive(gen, c)
+            val plan = poller.plan(gen, PollMode.WINDOW, null, cardThreadFree = true, feedThreadFree = false)
+            if (!plan.taskList && !plan.activeCards) return
+            if (c.token.isNullOrBlank()) {
+                val text = if (CollectiveSettings.getInstance().followApp && DesktopLink.appDown) {
+                    "Застосунок Колектив не запущено — запустіть його (kolektyv-app), плагін підключиться сам"
+                } else "Задайте API-токен: Settings → Tools → Колектив (або «Підключити до застосунку»)"
+                uiLive(gen, c) { setCardsStatus(text) }
+                return
+            }
+            val api = CollectiveApi(c.url, c.token)
+            val check = { ensureLive(gen, c) }
+            val failures = mutableListOf<String>()
+            if (plan.taskList) {
+                // A failed list does not skip the due cards: they use the last known task statuses of this connection.
+                try {
+                    awaitStatusBudget(gen, c)
+                    val entries = poller.loadTaskList(api, c, gen, check)
+                    uiLive(gen, c) { setPickerEntries(entries) }
+                } catch (e: PollStopped) {
+                    throw e
+                } catch (e: CredentialReadFailed) {
+                    throw e
+                } catch (e: CollectiveApiException) {
+                    failures += "Помилка: ${e.message}"
+                } catch (e: RuntimeException) {
+                    failures += "Помилка: неочікувана відповідь сервера (${e.javaClass.simpleName})"
+                }
+            }
+            if (plan.activeCards) {
+                val ids = poller.activeCardIds(selection.taskId, PollMode.WINDOW)
+                poller.loadCards(api, c.gen, gen, ids, check).failureText()?.let { failures += it }
+            }
+            val failure = failures.joinToString(" · ").ifEmpty { null }
+            uiLive(gen, c) { setCardsStatus(failure) }
+        } catch (e: PollStopped) {
+            // Hidden, disposed or connection changed during the tick: no more requests and no more UI results.
+        } catch (e: CredentialReadFailed) {
+            // Handled before the connection-scoped check: [conn] can be unknown here (first read failed).
+            credentialError(gen, e)
+        } catch (e: CollectiveApiException) {
+            conn?.let { uiLive(gen, it) { setCardsStatus("Помилка: ${e.message}") } }
+        } catch (e: RuntimeException) {
+            conn?.let { uiLive(gen, it) { setCardsStatus("Помилка: неочікувана відповідь сервера (${e.javaClass.simpleName})") } }
+        }
+    }
+
+    /**
+     * Card thread: shows the token read failure for the visible poll [gen]. The EDT drops it after a settings change:
+     * another server URL or a newer connection generation than the one at the failure.
+     */
+    private fun credentialError(gen: Long, e: CredentialReadFailed) {
+        if (!isLive(gen)) return
+        ui {
+            if (isLive(gen) && uiConn == e.conn && connections.isCurrent(e.conn) &&
+                CollectiveSettings.getInstance().serverUrl == e.url
+            ) {
+                setCardsStatus("Помилка: не вдалося прочитати API-токен зі сховища паролів (${e.message})")
+            }
+        }
+    }
+
+    /**
+     * Selected card thread: the card of the selected task [sel] (planned in [clockTick]). The card reaches the UI as
+     * soon as it arrives, independent of the feed request of the same slot ([feedTick]).
+     */
+    private fun selectedCardTick(gen: Long, sel: Selection) {
+        if (!isLive(gen)) return
+        var conn: Connection? = null
+        try {
+            val c = readConnection()
+            conn = c
+            if (!poller.sync(c.gen)) return
+            ensureLive(gen, c)
+            val selId = sel.taskId
+            // A task selected under an older connection is never sent to the new server.
+            if (c.token.isNullOrBlank() || selId == null || sel.conn != c.gen || selection.gen != sel.gen) {
+                uiLive(gen, c) { setSelectedStatus(null) }
+                return
+            }
+            ensureFeed(gen, c, sel)
+            // The request number: a response older than an accepted card of the same task (a batch) is dropped.
+            val started = poller.startCard()
+            val card = try {
+                CollectiveApi(c.url, c.token).task(selId)
+            } catch (e: CollectiveApiException) {
+                if (e.status == 404) poller.acceptMissing(c.gen, gen, selId, started)
+                throw e
+            }
+            // The selected card feeds the balloons too: while the window is visible only the window polling does.
+            if (!poller.acceptCard(c.gen, gen, card, started)) return
+            uiFeed(gen, c, sel) {
+                showCard(card)
+                updatePickerEntry(card)
+                setSelectedStatus(null)
+            }
+        } catch (e: PollStopped) {
+            // Hidden, disposed, another task selected or connection changed during the tick.
+        } catch (e: CredentialReadFailed) {
+            // The card thread reads the same token and shows the error (see [credentialError]).
+        } catch (e: CollectiveApiException) {
+            conn?.let { uiFeed(gen, it, sel) { setSelectedStatus("Помилка картки задачі: ${e.message}") } }
+        } catch (e: RuntimeException) {
+            conn?.let {
+                uiFeed(gen, it, sel) {
+                    setSelectedStatus("Помилка картки задачі: неочікувана відповідь сервера (${e.javaClass.simpleName})")
+                }
+            }
+        }
+    }
+
+    /**
+     * Feed thread: the feed of the selected task [sel] (planned in [clockTick]), independent of its card
+     * ([selectedCardTick]) and of the other cards.
+     */
+    private fun feedTick(gen: Long, sel: Selection) {
+        if (!isLive(gen)) return
+        var conn: Connection? = null
+        var selected: Selection? = null
+        try {
+            val c = readConnection()
+            conn = c
+            if (!poller.sync(c.gen)) return
+            if (c.gen != feedConn) {
+                cursor = FeedCursor()
+                cursorGen = -1L
+                feedConn = c.gen
+            }
+            ensureLive(gen, c)
+            val selId = sel.taskId
+            // Events kept while hidden are shown before the feed request of this tick can fail.
+            uiFeed(gen, c, sel) { drainFeed(sel.gen) }
+            // A task selected under an older connection is never sent to the new server.
+            if (c.token.isNullOrBlank() || selId == null || sel.conn != c.gen || selection.gen != sel.gen) {
+                uiLive(gen, c) { setFeedStatus(null) }
+                return
+            }
+            selected = sel
+            val api = CollectiveApi(c.url, c.token)
+            if (cursorGen != sel.gen) {
+                cursor = FeedCursor()
+                cursorGen = sel.gen
+            }
+            val fresh = mutableListOf<FeedEvent>()
+            try {
+                var pages = 0
+                do {
+                    ensureFeed(gen, c, sel)
+                    val page = api.events(selId, cursor.after)
+                    fresh += cursor.accept(page)
+                    pages++
+                } while (page.hasMore && pages < MAX_PAGES_PER_TICK)
+            } finally {
+                // The cursor already moved past the accepted pages: hand them to the EDT even when a later page
+                // fails or the window was hidden; the EDT keeps them for the next visible poll.
+                val events = fresh.toList()
+                if (stillCurrent(c)) ui { onFeed(gen, c, sel.gen, events) }
+            }
+            uiFeed(gen, c, sel) { setFeedStatus(null) }
+        } catch (e: PollStopped) {
+            // Hidden, disposed, another task selected or connection changed during the tick.
+        } catch (e: CredentialReadFailed) {
+            // The card thread reads the same token and shows the error (see [credentialError]).
+        } catch (e: CollectiveApiException) {
+            feedError(gen, conn, selected, "Помилка стрічки: ${e.message}")
+        } catch (e: RuntimeException) {
+            feedError(gen, conn, selected, "Помилка стрічки: неочікувана відповідь сервера (${e.javaClass.simpleName})")
+        }
+    }
+
+    /** Feed thread: shows the feed error [text] only while the connection and the selection of the failed tick are current. */
+    private fun feedError(gen: Long, c: Connection?, sel: Selection?, text: String) {
+        if (c == null) return
+        if (sel == null) uiLive(gen, c) { setFeedStatus(text) } else uiFeed(gen, c, sel) { setFeedStatus(text) }
+    }
+
+    // ---- UI (EDT) ----
+
+    private fun ui(block: () -> Unit) {
+        ApplicationManager.getApplication().invokeLater { if (!disposed) block() }
+    }
+
+    /**
+     * A new connection generation: clears the picker, the card, the feed, the drafts, the in-flight locks, the
+     * pending events and the statuses. The feed thread resets its cursor itself (see [feedTick]).
+     */
+    private fun resetConnection(conn: Long) {
+        if (conn <= uiConn) return
+        uiConn = conn
+        updatingPicker = true
+        try {
+            pickerModel.removeAllElements()
+        } finally {
+            updatingPicker = false
+        }
+        selection = Selection(null, selection.gen + 1, conn)
+        feedJob?.cancel(true)
+        selectedJob?.cancel(true)
+        drafts.clear()
+        messageField.text = ""
+        messagesInFlight.clear()
+        decisionsInFlight.clear()
+        answersInFlight.clear()
+        messageField.isEnabled = true
+        sendButton.isEnabled = true
+        feedLines.clear()
+        renderFeed()
+        pendingFeed.clear()
+        pendingFeedSel = -1L
+        currentCard = null
+        showCard(null)
+        actionStatus.dismiss()
+        renderAction()
+        cardsStatus = null
+        selectedStatus = null
+        feedStatus = null
+        renderStatus()
+    }
+
+    /** EDT, visible and current connection only: shows the events kept for the selection [selGen] while hidden. */
+    private fun drainFeed(selGen: Long) {
+        if (pendingFeedSel != selGen || selGen != selection.gen || pendingFeed.isEmpty()) return
+        val shown = pendingFeed.toList()
+        pendingFeed.clear()
+        appendFeed(shown)
+    }
+
+    /** Checks the visibility generation on the EDT; while hidden the events wait for the next visible poll. */
+    private fun onFeed(gen: Long, c: Connection, selGen: Long, events: List<FeedEvent>) {
+        if (!isCurrentConn(c) || selGen != selection.gen) return
+        if (pendingFeedSel != selGen) {
+            pendingFeed.clear()
+            pendingFeedSel = selGen
+        }
+        pendingFeed += events
+        if (!isLive(gen)) return
+        drainFeed(selGen)
+    }
+
+    private fun setCardsStatus(text: String?) {
+        cardsStatus = text
+        renderStatus()
+    }
+
+    private fun setSelectedStatus(text: String?) {
+        selectedStatus = text
+        renderStatus()
+    }
+
+    private fun setFeedStatus(text: String?) {
+        feedStatus = text
+        renderStatus()
+    }
+
+    private fun renderStatus() {
+        val text = listOfNotNull(cardsStatus, selectedStatus, feedStatus).joinToString(" · ")
+        if (statusLine.text != text) statusLine.text = text
+    }
+
+    private fun renderAction() {
+        val result = actionStatus.current
+        actionRow.isVisible = result != null
+        actionLine.text = result?.text ?: ""
+        actionLine.foreground = if (result?.error == true) JBColor.RED else UIUtil.getLabelForeground()
+        actionRow.revalidate()
+        actionRow.repaint()
+    }
+
+    /** Rebuilds the picker only when the entries changed; keeps the selection and an open popup. */
+    private fun setPickerEntries(entries: List<TaskSummary>) {
+        val current = (0 until pickerModel.size).map { pickerModel.getElementAt(it) }
+        if (!ViewChanges.pickerChanged(current, entries)) return
+        val keep = selectedTaskId
+        val popup = picker.isPopupVisible
+        updatingPicker = true
+        try {
+            pickerModel.removeAllElements()
+            entries.forEach(pickerModel::addElement)
+            val idx = entries.indexOfFirst { it.id == keep }
+            picker.selectedIndex = if (idx >= 0) idx else if (entries.isNotEmpty()) 0 else -1
+        } finally {
+            updatingPicker = false
+        }
+        if (popup && picker.isShowing && !picker.isPopupVisible) picker.showPopup()
+        onSelectionChanged()
+    }
+
+    /**
+     * The selected card is newer than the task list: its picker entry takes the title and the status of the card.
+     * The summary is kept for the shared task list snapshot too, so a reopened window shows it ([showLastTaskList]).
+     */
+    private fun updatePickerEntry(card: TaskCard) {
+        pickerOverrides.record(poller.lastTaskList, card.id, card.title, card.status)
+        val current = (0 until pickerModel.size).map { pickerModel.getElementAt(it) }
+        setPickerEntries(PickerOverrides.patch(current, card.id, card.title, card.status))
+    }
+
+    private fun onSelectionChanged() {
+        val id = (picker.selectedItem as? TaskSummary)?.id
+        val previous = selectedTaskId
+        if (id == previous) return
+        // The message draft belongs to its task: store it and show the draft of the new task.
+        val draft = messageField.text
+        if (previous != null && draft.isNotEmpty()) drafts[previous] = draft else if (previous != null) drafts -= previous
+        messageField.text = id?.let { drafts.remove(it) } ?: ""
+        val locked = id != null && id in messagesInFlight
+        messageField.isEnabled = !locked
+        sendButton.isEnabled = !locked
+        // A new generation resets the feed cursor once and drops poll results of earlier selections.
+        selection = Selection(id, selection.gen + 1, uiConn)
+        feedLines.clear()
+        renderFeed()
+        showCard(null)
+        // The card and feed work of the previous selection is cancelled, so the new one starts at once.
+        feedJob?.cancel(true)
+        selectedJob?.cancel(true)
+        pollNow()
+    }
+
+    /**
+     * Shows [card]: compares its model with the shown model and rebuilds only the changed parts. The focused
+     * component gets the focus back when its part was rebuilt (the component itself is reused).
+     */
+    private fun showCard(card: TaskCard?) {
+        currentCard = card
+        val next = CardViews.of(card, decisionsInFlight, answersInFlight)
+        val parts = CardViews.changed(shownView, next)
+        if (parts.isEmpty()) return
+        shownView = next
+        val focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+        if (next.header == null) {
+            answerFields.clear()
+            answerButtons.clear()
+            questionPanes.clear()
+            decisionButtons.clear()
+        }
+        if (CardPart.HEADER in parts) renderHeader(next.header)
+        if (CardPart.DECISIONS in parts) renderDecisions(next)
+        if (CardPart.NODES in parts) renderNodes(next)
+        if (CardPart.QUESTIONS in parts) renderQuestions(next)
+        decisionButtons.keys.retainAll((next.decisions + next.nodes.flatMap { it.decisions }).map(::buttonKey).toSet())
+        restoreFocus(focus)
+    }
+
+    private fun renderHeader(h: HeaderView?) {
+        header.text = if (h == null) "Оберіть задачу" else "<html><b>" + PathLinks.escape(h.title) + "</b><br>Статус: " +
+            PathLinks.escape(h.status) + " · Витрачено / бюджет: " + PathLinks.escape(h.spend) + "</html>"
+    }
+
+    private fun renderDecisions(view: CardView) {
+        decisionsPanel.removeAll()
+        view.decisions.forEach { decisionsPanel.add(decisionButton(it)) }
+        refresh(decisionsPanel)
+    }
+
+    private fun renderNodes(view: CardView) {
+        nodesPanel.removeAll()
+        if (view.header != null) {
+            nodesPanel.add(JBLabel(view.nodesTitle ?: ""))
+            for (node in view.nodes) {
+                val row = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0))
+                row.add(JBLabel(node.text))
+                node.decisions.forEach { row.add(decisionButton(it)) }
+                nodesPanel.add(row)
+            }
+        }
+        refresh(nodesPanel)
+    }
+
+    private fun renderQuestions(view: CardView) {
+        questionsPanel.removeAll()
+        val openIds = view.questions.map { it.id }.toSet()
+        answerFields.keys.retainAll(openIds)
+        answerButtons.keys.retainAll(openIds)
+        questionPanes.keys.retainAll(openIds)
+        if (view.questions.isNotEmpty()) questionsPanel.add(JBLabel("Відкриті питання (${view.questions.size}):"))
+        for (q in view.questions) {
+            val html = "<html><body><i>" + PathLinks.escape(q.askedBy) + ":</i> " +
+                PathLinks.toHtml(q.body, ::projectFileExists) + "</body></html>"
+            val text = questionPanes.getOrPut(q.id) { htmlPane() }
+            if (text.getClientProperty(HTML_KEY) != html) {
+                text.text = html
+                text.putClientProperty(HTML_KEY, html)
+            }
+            val field = answerFields.getOrPut(q.id) { JBTextField().apply { emptyText.text = "Відповідь" } }
+            val send = answerButtons.getOrPut(q.id) {
+                JButton("Відповісти").apply {
+                    addActionListener { currentCard?.openQuestions?.firstOrNull { it.id == q.id }?.let { answer(it, field) } }
+                }
+            }
+            send.isEnabled = q.sendEnabled
+            val row = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
+                add(field, BorderLayout.CENTER)
+                add(send, BorderLayout.EAST)
+            }
+            questionsPanel.add(text)
+            questionsPanel.add(row)
+        }
+        refresh(questionsPanel)
+    }
+
+    private fun buttonKey(d: DecisionView) = d.key + "|" + d.decision
+
+    /** The reused button of [d]; the click reads the current card, so a reused button never acts on old data. */
+    private fun decisionButton(d: DecisionView): JButton {
+        val b = decisionButtons.getOrPut(buttonKey(d)) {
+            JButton(Decisions.label(d.decision)).apply { addActionListener { onDecisionClick(d.key, d.decision) } }
+        }
+        b.isEnabled = d.enabled
+        return b
+    }
+
+    private fun onDecisionClick(key: String, decision: String) {
+        val card = currentCard ?: return
+        if (key == taskKey(card.id)) {
+            decideTask(card, decision)
+        } else {
+            card.nodes.firstOrNull { nodeKey(it.id) == key }?.let { decideNode(card.id, it, decision) }
+        }
+    }
+
+    private fun refresh(p: JPanel) {
+        p.revalidate()
+        p.repaint()
+    }
+
+    /** Gives the focus back to [focus] when a rebuild of its part removed it and added it again. */
+    private fun restoreFocus(focus: Component?) {
+        if (focus == null || !SwingUtilities.isDescendingFrom(focus, this)) return
+        if (focus.isShowing && !focus.hasFocus()) focus.requestFocusInWindow()
+    }
+
+    private fun appendFeed(events: List<FeedEvent>) {
+        if (events.isEmpty()) return
+        events.forEach {
+            feedLines.addLast(FeedFormat.lineHtml(it, exists = ::projectFileExists))
+            feedNextSeq++
+        }
+        while (feedLines.size > MAX_FEED_LINES) feedLines.removeFirst()
+        renderFeed()
+    }
+
+    private fun feedLineId(seq: Long) = "kolektyv-feed-$seq"
+
+    /**
+     * Newest event at the bottom. The view stays at the bottom only when it was at the bottom before the update.
+     * Otherwise the event at the top of the view keeps its place: the trim of older lines does not move it. When that
+     * event was trimmed, the view keeps its pixel offset.
+     */
+    private fun renderFeed() {
+        val bar = feedScroll.verticalScrollBar
+        val stick = ViewChanges.atBottom(bar.value, bar.visibleAmount, bar.maximum)
+        val keep = bar.value
+        val anchor = if (stick) null else topFeedLine(keep)
+        val firstSeq = feedNextSeq - feedLines.size
+        feedPane.text = "<html><body>" + feedLines.withIndex().joinToString("") { (i, line) ->
+            "<div id=\"" + feedLineId(firstSeq + i) + "\">" + line + "</div>"
+        } + "</body></html>"
+        // The layout of the new text completes later: set the position after it.
+        SwingUtilities.invokeLater {
+            bar.value = if (stick) bar.maximum else anchor?.let { (id, delta) -> feedLineY(id)?.plus(delta) } ?: keep
+        }
+    }
+
+    /** The id of the feed line at the view position [y] and the distance of [y] from the top of that line. */
+    private fun topFeedLine(y: Int): Pair<String, Int>? {
+        val doc = feedPane.document as? HTMLDocument ?: return null
+        val pos = feedPane.viewToModel2D(Point(0, y))
+        if (pos < 0) return null
+        var e = doc.getCharacterElement(pos)
+        while (e != null) {
+            val id = e.attributes.getAttribute(HTML.Attribute.ID) as? String
+            if (id != null) {
+                val top = feedLineY(id) ?: return null
+                return id to (y - top)
+            }
+            e = e.parentElement
+        }
+        return null
+    }
+
+    /** The view position of the top of the feed line [id]; null when the feed has no such line. */
+    private fun feedLineY(id: String): Int? {
+        val doc = feedPane.document as? HTMLDocument ?: return null
+        val element = doc.getElement(id) ?: return null
+        return feedPane.modelToView2D(element.startOffset)?.y?.toInt()
+    }
+
+    private fun htmlPane(): JEditorPane = JEditorPane().apply {
+        contentType = "text/html"
+        isEditable = false
+        isOpaque = false
+        putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
+        font = UIUtil.getLabelFont()
+        addHyperlinkListener { e ->
+            if (e.eventType == HyperlinkEvent.EventType.ACTIVATED) {
+                PathLinks.parseHref(e.description)?.let { (path, line) -> openFile(path, line) }
+            }
+        }
+    }
+
+    /** Opens a project-relative path at [line]; does nothing visible except a status text when the file is absent. */
+    private fun openFile(relative: String, line: Int?) {
+        val base = project.basePath?.let { Path.of(it).normalize() } ?: return
+        val target = base.resolve(relative).normalize()
+        val file = if (target.startsWith(base)) LocalFileSystem.getInstance().findFileByNioFile(target) else null
+        if (file == null || file.isDirectory) {
+            statusLine.text = "Файлу немає в проєкті: $relative"
+            return
+        }
+        OpenFileDescriptor(project, file, maxOf(0, (line ?: 1) - 1), 0).navigate(true)
+    }
+
+    /** For [PathLinks.find]: true when [relative] is an existing file of the project (root-level file links). */
+    private fun projectFileExists(relative: String): Boolean {
+        val base = project.basePath?.let { Path.of(it).normalize() } ?: return false
+        val target = base.resolve(relative).normalize()
+        return target.startsWith(base) && target.toFile().isFile
+    }
+
+    // ---- actions ----
+
+    private fun confirm(text: String): Boolean =
+        Messages.showYesNoDialog(project, text, "Колектив", Messages.getQuestionIcon()) == Messages.YES
+
+    private fun taskKey(id: String) = CardViews.taskKey(id)
+    private fun nodeKey(id: String) = CardViews.nodeKey(id)
+
+    /** The decision is no longer valid for the current server state (another client decided meanwhile). */
+    private fun staleDecision(): Nothing =
+        throw CollectiveApiException(409, "stale_decision", "стан змінився, рішення вже неактуальне — оновіть картку")
+
+    /** After Yes, reloads the task card and sends [decision] only when the task status still allows it. */
+    private fun decideTask(card: TaskCard, decision: String) {
+        val key = taskKey(card.id)
+        if (key in decisionsInFlight) return
+        // The decision belongs to the connection of the click, also through the dialog, the check and the POST.
+        val conn = uiConn
+        if (!confirm("Рішення «${Decisions.label(decision)}» ($decision) для задачі «${card.title}»?")) return
+        runDecision(conn, key) { s ->
+            if (decision !in Decisions.forTask(s.api.task(card.id).status)) staleDecision()
+            s.ensure()
+            s.api.decideTask(card.id, decision, CollectiveApi.DEFAULT_REASON)
+        }
+    }
+
+    /** After Yes, reloads the task card and sends [decision] only when the node status still allows it. */
+    private fun decideNode(taskId: String, node: NodeInfo, decision: String) {
+        val key = nodeKey(node.id)
+        if (key in decisionsInFlight) return
+        val conn = uiConn
+        if (!confirm("Рішення «${Decisions.label(decision)}» ($decision) для вузла «${node.title}»?")) return
+        runDecision(conn, key) { s ->
+            val fresh = s.api.task(taskId).nodes.firstOrNull { it.id == node.id } ?: staleDecision()
+            if (decision !in Decisions.forNode(fresh.status)) staleDecision()
+            s.ensure()
+            s.api.decideNode(node.id, decision, CollectiveApi.DEFAULT_REASON)
+        }
+    }
+
+    /**
+     * Locks the decision buttons of [key] until the request completes, also after an error. Does nothing when the
+     * connection changed since the click ([conn]): the card of the click belongs to the old connection.
+     */
+    private fun runDecision(conn: Long, key: String, call: (ActionScope) -> Unit) {
+        if (conn != uiConn || !connections.isCurrent(conn)) return
+        if (!decisionsInFlight.add(key)) return
+        rerenderCard()
+        runAction(conn, "Рішення надіслано", onFinish = {
+            decisionsInFlight -= key
+            rerenderCard()
+        }, call = call)
+    }
+
+    /** Renders the same card again, so the button states follow the in-flight sets (only changed parts). */
+    private fun rerenderCard() {
+        showCard(currentCard)
+    }
+
+    /** Ignores clicks while the answer to [q] is in flight; the field and the button stay disabled until the result. */
+    private fun answer(q: Question, field: JBTextField) {
+        if (q.id in answersInFlight) return
+        val text = field.text.trim()
+        if (text.isEmpty()) return
+        val conn = uiConn
+        answersInFlight += q.id
+        field.isEnabled = false
+        answerButtons[q.id]?.isEnabled = false
+        runAction(
+            conn,
+            "Відповідь надіслано",
+            onSuccess = { field.text = "" },
+            onFinish = {
+                answersInFlight -= q.id
+                field.isEnabled = true
+                answerButtons[q.id]?.isEnabled = true
+            },
+        ) { it.api.answer(q.id, text) }
+    }
+
+    /**
+     * Sends the draft of the selected task. Ignores clicks and Enter while a message of that task is in flight; the
+     * field and the button stay disabled for that task until the result. The result changes only the draft of the
+     * task that started the request, also when another task is selected meanwhile.
+     */
+    private fun sendMessage() {
+        val taskId = selectedTaskId ?: return
+        if (taskId in messagesInFlight) return
+        val draft = messageField.text
+        val text = draft.trim()
+        if (text.isEmpty()) return
+        val conn = uiConn
+        messagesInFlight += taskId
+        messageField.isEnabled = false
+        sendButton.isEnabled = false
+        runAction(
+            conn,
+            "Повідомлення надіслано",
+            onSuccess = {
+                if (selectedTaskId == taskId) messageField.text = "" else if (drafts[taskId] == draft) drafts -= taskId
+            },
+            onFinish = {
+                messagesInFlight -= taskId
+                if (selectedTaskId == taskId) {
+                    messageField.isEnabled = true
+                    sendButton.isEnabled = true
+                }
+            },
+        ) { it.api.sendMessage(taskId, text) }
+    }
+
+    /** Marker of an action that was dropped because the connection changed after the action started. */
+    private object StaleConnection
+
+    /** Thrown by [ActionScope.ensure] on an action thread when the connection changed since the click. */
+    private class ConnectionChanged : RuntimeException(null, null, false, false)
+
+    /** API of one action, bound to the connection generation [conn] of the click. */
+    private inner class ActionScope(val api: CollectiveApi, private val conn: Long) {
+        /** Call before each further request of the action (for example the POST after a check GET). */
+        fun ensure() {
+            if (readConnection().gen != conn) throw ConnectionChanged()
+        }
+    }
+
+    /**
+     * Runs [call] off the EDT, then shows the result in the action line (not in the polling status) and polls the
+     * selected task at once. [onFinish] runs on the EDT after the result, on success and on error. The action
+     * belongs to the connection generation [conn] of the click: when the URL or the token changed meanwhile, no
+     * further request is sent and the result (with [onFinish]) is dropped — [resetConnection] already cleared the
+     * in-flight locks.
+     */
+    private fun runAction(
+        conn: Long,
+        done: String,
+        onSuccess: () -> Unit = {},
+        onFinish: () -> Unit = {},
+        call: (ActionScope) -> Unit,
+    ) {
+        // Result ID of this action: only the newest started action publishes to the action line.
+        val resultId = ++actionSeq
+        actionStatus.start()
+        renderAction()
+        ApplicationManager.getApplication().executeOnPooledThread {
+            // The server URL of the action's connection; the EDT drops the result when the settings URL changed.
+            var url: String? = null
+            val outcome: Any? = try {
+                val c = readConnection()
+                url = c.url
+                if (c.gen != conn) {
+                    StaleConnection
+                } else {
+                    val failure = try {
+                        call(ActionScope(CollectiveApi(c.url, c.token), conn))
+                        null
+                    } catch (e: CollectiveApiException) {
+                        e.message
+                    }
+                    // A settings change while the request was in flight drops the result (see [stillCurrent]).
+                    if (stillCurrent(c)) failure else StaleConnection
+                }
+            } catch (e: ConnectionChanged) {
+                StaleConnection
+            } catch (e: CollectiveApiException) {
+                e.message
+            } catch (e: RuntimeException) {
+                "неочікувана відповідь сервера"
+            }
+            ui {
+                if (outcome === StaleConnection || conn != uiConn || !connections.isCurrent(conn)) return@ui
+                if (url != null && CollectiveSettings.getInstance().serverUrl != url) return@ui
+                // Cleanup of each completed action of the current connection, also of an older action.
+                onFinish()
+                if (outcome == null) onSuccess()
+                if (resultId == actionSeq) {
+                    if (outcome == null) actionStatus.success(done) else actionStatus.error(outcome.toString())
+                    renderAction()
+                }
+                pollNow()
+            }
+        }
+    }
+
+    companion object {
+        const val NOTIFICATION_GROUP = "Kolektyv"
+        private const val MAX_PAGES_PER_TICK = 10
+        private const val MAX_FEED_LINES = 1000
+        private const val HTML_KEY = "kolektyv.html"
+    }
+}
+
+/** Pure lower bound of the polling `GET /api/v1/status`: at most once per [PollIntervals.STATUS_MS]. */
+object StatusGate {
+    /**
+     * Milliseconds to wait at [now] before the next status request; [lastAt] is the start of the previous one
+     * (null: none yet for this connection). A clock that went back ([now] < [lastAt]) gives no wait.
+     */
+    fun waitMs(lastAt: Long?, now: Long): Long {
+        if (lastAt == null || now < lastAt) return 0
+        return maxOf(0L, PollIntervals.STATUS_MS - (now - lastAt))
+    }
+}
+
+/**
+ * Pure store of the card summaries (title and status) that the panel accepted after the task list snapshot
+ * [source]. A newer snapshot (another object) drops them: its entries are newer than the old cards.
+ */
+class PickerOverrides {
+    private var source: Any? = null
+    private val byId = LinkedHashMap<String, Pair<String, String>>()
+
+    /** Records the summary of the card [id] for the snapshot [source]. */
+    fun record(source: Any?, id: String, title: String, status: String) {
+        if (source !== this.source) {
+            byId.clear()
+            this.source = source
+        }
+        byId[id] = title to status
+    }
+
+    /** Returns [entries] of the snapshot [source] with the recorded summaries; another snapshot gets no change. */
+    fun apply(source: Any?, entries: List<TaskSummary>): List<TaskSummary> {
+        if (source !== this.source) {
+            byId.clear()
+            this.source = source
+            return entries
+        }
+        var next = entries
+        for ((id, s) in byId) next = patch(next, id, s.first, s.second)
+        return next
+    }
+
+    companion object {
+        /** [entries] with the title and the status of the entry [id] replaced. */
+        fun patch(entries: List<TaskSummary>, id: String, title: String, status: String): List<TaskSummary> =
+            entries.map { if (it.id == id) it.copy(title = title, status = status) else it }
+    }
+}

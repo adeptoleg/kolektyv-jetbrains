@@ -1,0 +1,177 @@
+package dev.kolektyv.phpstorm
+
+import com.google.gson.Gson
+import com.google.gson.JsonParser
+import java.io.IOException
+import java.net.URI
+import java.net.URLEncoder
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
+import java.time.Duration
+
+/** API error with the user-facing `message` of the JSON body `{error, message}`. */
+class CollectiveApiException(
+    val status: Int,
+    val error: String?,
+    override val message: String,
+) : RuntimeException(message)
+
+/** Pure mapping of an HTTP error response to [CollectiveApiException]. */
+object ApiErrors {
+    fun fromResponse(status: Int, body: String?): CollectiveApiException {
+        val obj = try {
+            body?.takeIf { it.isNotBlank() }?.let { JsonParser.parseString(it) }?.takeIf { it.isJsonObject }?.asJsonObject
+        } catch (_: RuntimeException) {
+            null
+        }
+        val message = obj?.strOrNull("message")?.takeIf { it.isNotBlank() }
+        val error = obj?.strOrNull("error")
+        return CollectiveApiException(status, error, message ?: "Сервер Колективу відповів HTTP $status")
+    }
+
+    /**
+     * Returns [body] when [status] is one of the [expected] success codes of the call.
+     * A 3xx (redirects are not followed) or any other unexpected status throws [CollectiveApiException].
+     */
+    fun check(status: Int, body: String?, expected: Set<Int>): String {
+        if (status in expected) return body ?: ""
+        if (status in 300..399) {
+            throw CollectiveApiException(
+                status,
+                "redirect",
+                "Сервер переадресував запит (HTTP $status): перевірте адресу сервера в Settings → Tools → Колектив",
+            )
+        }
+        if (status >= 400) throw fromResponse(status, body)
+        throw CollectiveApiException(status, "unexpected_status", "Неочікувана відповідь сервера Колективу: HTTP $status")
+    }
+}
+
+/** Origin (`scheme://host:port`) of a server URL. A saved token belongs to exactly one origin. */
+object ServerOrigin {
+    /** Returns the normalized origin, or null when [url] is not an absolute http(s) URL. */
+    fun of(url: String): String? {
+        val uri = try {
+            URI(url.trim())
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        val port = if (uri.port >= 0) uri.port else if (scheme == "https") 443 else 80
+        return "$scheme://$host:$port"
+    }
+}
+
+/**
+ * HTTP client of the Collective API (`/api/v1/...`). Blocking: call it only off the EDT.
+ * The token goes only into the `Authorization` header; it is never part of a message or a log line.
+ */
+class CollectiveApi(
+    baseUrl: String,
+    private val token: String?,
+    private val client: HttpClient = sharedClient,
+) {
+    private val base = baseUrl.trim().trimEnd('/')
+
+    fun status(): StatusInfo = CollectiveJson.parseStatus(get("/api/v1/status"))
+
+    fun listTasks(status: String?): List<TaskSummary> =
+        CollectiveJson.parseTaskList(get("/api/v1/tasks", mapOf("status" to status)))
+
+    /** Page [page] (from 1) of `GET /api/v1/tasks?status=<status>`. */
+    fun listTasksPage(status: String?, page: Int): TaskPage =
+        CollectiveJson.parseTaskPage(get("/api/v1/tasks", mapOf("status" to status, "page" to page.toString())))
+
+    /** Every page of `GET /api/v1/tasks?status=<status>`; [beforeEach] runs before each request. */
+    fun listAllTasks(status: String?, beforeEach: () -> Unit = {}): List<TaskSummary> =
+        TaskPages.all(beforeEach) { listTasksPage(status, it) }
+
+    fun task(id: String): TaskCard = CollectiveJson.parseTaskCard(get("/api/v1/tasks/${seg(id)}"))
+
+    fun events(taskId: String, after: Long?, limit: Int = FEED_PAGE_LIMIT): FeedPage = CollectiveJson.parseFeedPage(
+        get("/api/v1/events", mapOf("task" to taskId, "after" to after?.toString(), "limit" to limit.toString())),
+    )
+
+    fun decideTask(taskId: String, decision: String, reason: String = DEFAULT_REASON) {
+        post("/api/v1/tasks/${seg(taskId)}/decision", mapOf("decision" to decision, "reason" to reason), OK)
+    }
+
+    fun decideNode(nodeId: String, decision: String, reason: String = DEFAULT_REASON) {
+        post("/api/v1/nodes/${seg(nodeId)}/decision", mapOf("decision" to decision, "reason" to reason), OK)
+    }
+
+    fun answer(questionId: String, answer: String) {
+        post("/api/v1/questions/${seg(questionId)}/answer", mapOf("answer" to answer), OK)
+    }
+
+    /** Sends a message to the task room. The body is only `{"body": text}`: no addressee (`node_id`). */
+    fun sendMessage(taskId: String, body: String) {
+        post("/api/v1/tasks/${seg(taskId)}/messages", mapOf("body" to body), CREATED)
+    }
+
+    fun uri(path: String, query: Map<String, String?> = emptyMap()): URI = URI.create(buildUrl(base, path, query))
+
+    private fun get(path: String, query: Map<String, String?> = emptyMap()): String =
+        send(request(uri(path, query)).GET().build(), OK)
+
+    private fun post(path: String, body: Map<String, String>, expected: Set<Int>): String = send(
+        request(uri(path))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(Gson().toJson(body), StandardCharsets.UTF_8))
+            .build(),
+        expected,
+    )
+
+    private fun request(uri: URI): HttpRequest.Builder {
+        val b = HttpRequest.newBuilder(uri).timeout(REQUEST_TIMEOUT).header("Accept", "application/json")
+        if (!token.isNullOrBlank()) b.header("Authorization", "Bearer $token")
+        return b
+    }
+
+    private fun send(request: HttpRequest, expected: Set<Int>): String {
+        val response = try {
+            client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        } catch (e: IOException) {
+            throw CollectiveApiException(0, "connection", "Немає з'єднання з сервером Колективу ($base): ${e.javaClass.simpleName}")
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CollectiveApiException(0, "interrupted", "Запит перервано")
+        } catch (e: IllegalArgumentException) {
+            throw CollectiveApiException(0, "bad_url", "Неправильна адреса сервера: $base")
+        }
+        return ApiErrors.check(response.statusCode(), response.body(), expected)
+    }
+
+    companion object {
+        const val DEFAULT_REASON = "з PhpStorm"
+        const val FEED_PAGE_LIMIT = 200
+        val CONNECT_TIMEOUT: Duration = Duration.ofSeconds(5)
+        val REQUEST_TIMEOUT: Duration = Duration.ofSeconds(15)
+
+        /** Documented success statuses (docs/collective-api.json): GET and decisions/answer 200, message 201. */
+        val OK: Set<Int> = setOf(200)
+        val CREATED: Set<Int> = setOf(201)
+
+        /** Redirects are never followed: a redirect must not carry the bearer token or fake a success. */
+        val REDIRECT_POLICY: HttpClient.Redirect = HttpClient.Redirect.NEVER
+
+        private val sharedClient: HttpClient by lazy {
+            HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(REDIRECT_POLICY).build()
+        }
+
+        /** Builds `base + path + ?query`; drops the query keys with a null or blank value. */
+        fun buildUrl(base: String, path: String, query: Map<String, String?>): String {
+            val q = query.filterValues { !it.isNullOrBlank() }
+                .map { (k, v) -> enc(k) + "=" + enc(v!!) }
+                .joinToString("&")
+            return base.trimEnd('/') + path + (if (q.isEmpty()) "" else "?$q")
+        }
+
+        private fun enc(s: String): String = URLEncoder.encode(s, StandardCharsets.UTF_8)
+        private fun seg(s: String): String = enc(s).replace("+", "%20")
+    }
+}

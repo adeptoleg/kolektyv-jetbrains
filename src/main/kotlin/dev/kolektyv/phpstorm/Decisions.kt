@@ -1,0 +1,43 @@
+package dev.kolektyv.phpstorm
+
+import java.util.Locale
+
+/** Which decisions the tool window offers, and their Ukrainian button labels. */
+object Decisions {
+    const val APPROVE = "approve"
+    const val REJECT = "reject"
+    const val PAUSE = "pause"
+    const val RESUME = "resume"
+    const val ACCEPT = "accept"
+    const val RETRY = "retry"
+    const val CANCEL = "cancel"
+
+    /** Task decisions for a task [status]: approve / reject only in `plan_review`; pause / resume. */
+    fun forTask(status: String): List<String> = when (status) {
+        TaskStatuses.PLAN_REVIEW -> listOf(APPROVE, REJECT)
+        TaskStatuses.RUNNING, TaskStatuses.PLANNING -> listOf(PAUSE)
+        TaskStatuses.PAUSED -> listOf(RESUME)
+        else -> emptyList()
+    }
+
+    /** Node decisions: accept / retry / cancel only for a `blocked` node. */
+    fun forNode(status: String): List<String> =
+        if (status == NODE_BLOCKED) listOf(ACCEPT, RETRY, CANCEL) else emptyList()
+
+    fun label(decision: String): String = when (decision) {
+        APPROVE -> "Затвердити план"
+        REJECT -> "Відхилити план"
+        PAUSE -> "Призупинити"
+        RESUME -> "Продовжити"
+        ACCEPT -> "Прийняти"
+        RETRY -> "Повторити"
+        CANCEL -> "Скасувати"
+        else -> decision
+    }
+
+    /** Spend / budget line of the task header, for example `$2.11 / $3.00`. */
+    fun spend(card: TaskCard): String =
+        money(card.spentUsd) + " / " + (card.budgetUsd?.let { money(it) } ?: "—")
+
+    private fun money(v: Double) = "$" + String.format(Locale.US, "%.2f", v)
+}
