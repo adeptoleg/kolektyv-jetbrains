@@ -61,5 +61,8 @@ class I18nTest {
     fun placeholdersAreLiteralAndApostrophesStay() {
         assertEquals("l'IDE 5", I18n.format("l'IDE {0}", arrayOf(5)))
         assertEquals("{1}", I18n.format("{1}", arrayOf("x")))
+        // a value with a literal placeholder is not substituted again (review: «{1} / B», not «B / B»)
+        assertEquals("{1} / B", I18n.format("{0} / {1}", arrayOf("{1}", "B")))
+        assertEquals("a \$1 b", I18n.format("{0}", arrayOf("a \$1 b")))
     }
 }

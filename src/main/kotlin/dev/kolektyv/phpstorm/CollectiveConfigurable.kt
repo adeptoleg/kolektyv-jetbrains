@@ -81,8 +81,6 @@ class CollectiveConfigurable : Configurable {
             languageBox.item != CollectiveSettings.getInstance().language
 
     override fun apply() {
-        // the language needs no secret store: saved at once, used by every text built after this
-        (languageBox.item as String?)?.let { CollectiveSettings.getInstance().language = it }
         val url = urlField.text.trim().ifBlank { CollectiveSettings.DEFAULT_URL }
         if (ServerOrigin.of(url) == null) {
             throw ConfigurationException(I18n.message("settings.url_invalid"))
@@ -123,6 +121,8 @@ class CollectiveConfigurable : Configurable {
             // The form keeps the entered values (and the pending removal); the dialog stays open with this error.
             throw ConfigurationException(I18n.message("settings.save_failed"))
         }
+        // Only after the URL and the token are saved: a failed Apply changes nothing, the language included.
+        (languageBox.item as String?)?.let { CollectiveSettings.getInstance().language = it }
         if (writeToken || urlChanged) {
             // New credentials: a pending or shown test result belongs to the old ones.
             testSeq++

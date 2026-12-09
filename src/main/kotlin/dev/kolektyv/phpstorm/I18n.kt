@@ -68,11 +68,14 @@ object I18n {
         key
     }
 
-    internal fun format(pattern: String, params: Array<out Any?>): String {
-        var out = pattern
-        params.forEachIndexed { i, p -> out = out.replace("{$i}", p?.toString() ?: "") }
-        return out
-    }
+    private val placeholder = Regex("""\{(\d+)}""")
+
+    /** One pass over [pattern]: a value that itself contains `{1}` is never substituted again. */
+    internal fun format(pattern: String, params: Array<out Any?>): String =
+        placeholder.replace(pattern) { m ->
+            val i = m.groupValues[1].toIntOrNull()
+            if (i != null && i < params.size) params[i]?.toString() ?: "" else m.value
+        }
 
     private fun bundle(code: String): ResourceBundle = bundles.getOrPut(code) {
         // base file (English) is the parent: a key missing in a language falls back to it; no fallback to the
