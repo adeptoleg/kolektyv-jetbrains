@@ -1,0 +1,14 @@
+[Unit]
+Description=Kolektyv plugin: publish a new main to JetBrains Marketplace
+After=network-online.target
+
+[Service]
+Type=oneshot
+Nice=10
+# Dedicated clone that only follows origin/main (README «Automatic releases»); the secrets file — override with
+# `systemctl --user edit kolektyv-plugin-release`.
+Environment=CLONE=%h/.local/share/kolektyv-plugin-release/repo
+Environment=KOLEKTYV_SECRETS=%h/Projects/collective/.env
+ExecStartPre=/usr/bin/git -C ${CLONE} -c core.hooksPath=/dev/null -c core.fsmonitor=false fetch -q origin main
+ExecStartPre=/usr/bin/git -C ${CLONE} -c core.hooksPath=/dev/null -c core.fsmonitor=false checkout -q -f --detach origin/main
+ExecStart=/bin/sh ${CLONE}/scripts/release.sh

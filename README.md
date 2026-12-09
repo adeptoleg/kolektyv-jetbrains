@@ -94,6 +94,29 @@ php artisan collective:token <email>
   `KOLEKTYV_PLUGIN_KEY_PASSWORD` (`signPlugin`), `JETBRAINS_MARKETPLACE_TOKEN` (`publishPlugin`).
 - Кожне оновлення JetBrains переглядає вручну (строк не гарантовано); IDE людей оновлює плагін сама після схвалення.
 
+### Автоматичні випуски
+
+Злиття в `main` → нова версія на Marketplace без людини. На машині автора systemd-таймер
+(`scripts/systemd/kolektyv-plugin-release.{service,timer}`, раз на годину) оновлює окремий клон до `origin/main` і
+запускає `scripts/release.sh`:
+
+1. Версія — `0.5.<кількість комітів>`; кожен коміт публікується один раз (`~/.local/state/kolektyv-plugin-release/published`).
+2. `clean buildPlugin test` — без жодного секрету в середовищі.
+3. Лише після цього `signPlugin publishPlugin` із секретами з файлу `KOLEKTYV_SECRETS` (`KOLEKTYV_PLUGIN_*_B64`,
+   `JETBRAINS_MARKETPLACE_TOKEN`).
+4. Збій — коміт позначається (`…/failed`) і вдруге не пробується; наступний коміт або видалення файлу — нова спроба.
+   Журнал — `journalctl --user -u kolektyv-plugin-release`.
+
+Встановлення:
+
+```sh
+git clone https://github.com/adeptoleg/kolektyv-jetbrains.git ~/.local/share/kolektyv-plugin-release/repo
+cp scripts/systemd/kolektyv-plugin-release.* ~/.config/systemd/user/ && systemctl --user daemon-reload
+systemctl --user enable --now kolektyv-plugin-release.timer
+```
+
+Сценарії скрипта (заглушка Gradle) — `sh scripts/test-release.sh`.
+
 ## Встановлення з диска
 
 1. **Settings → Plugins** → значок шестерні → **Install Plugin from Disk…**
