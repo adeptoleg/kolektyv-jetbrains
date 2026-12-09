@@ -4,7 +4,8 @@ plugins {
 }
 
 group = "dev.kolektyv"
-version = "0.4.0"
+// Release builds pass -PpluginVersion=0.5.<n> (one number per build, never reused: the Marketplace refuses a version twice).
+version = providers.gradleProperty("pluginVersion").getOrElse("0.5.0")
 
 kotlin { jvmToolchain(21) }
 
@@ -15,7 +16,10 @@ repositories {
 
 dependencies {
     intellijPlatform {
-        local(providers.gradleProperty("localIde"))
+        // -PlocalIde=<path>: build against an installed IDE, no SDK download (offline, scripts/verify.sh);
+        // without it: the PhpStorm SDK of platformVersion is downloaded (CI)
+        val localIde = providers.gradleProperty("localIde").orNull
+        if (localIde.isNullOrBlank()) phpstorm(providers.gradleProperty("platformVersion")) else local(localIde)
     }
     testImplementation("junit:junit:4.13.2")
 }
@@ -26,4 +30,19 @@ intellijPlatform {
     }
     buildSearchableOptions = false
     instrumentCode = false
+    // Secrets come only from the environment (CI secrets or .env), never from files of the repository.
+    signing {
+        certificateChain = providers.environmentVariable("KOLEKTYV_PLUGIN_CERT_CHAIN")
+        privateKey = providers.environmentVariable("KOLEKTYV_PLUGIN_PRIVATE_KEY")
+        password = providers.environmentVariable("KOLEKTYV_PLUGIN_KEY_PASSWORD")
+    }
+    publishing {
+        token = providers.environmentVariable("JETBRAINS_MARKETPLACE_TOKEN")
+    }
+}
+
+// Unit tests assert the Ukrainian texts: without the IDE application the plugin uses the system language (I18n).
+tasks.test {
+    systemProperty("user.language", "uk")
+    systemProperty("user.country", "UA")
 }

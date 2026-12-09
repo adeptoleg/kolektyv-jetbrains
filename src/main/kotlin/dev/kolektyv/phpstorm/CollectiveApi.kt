@@ -28,7 +28,7 @@ object ApiErrors {
         }
         val message = obj?.strOrNull("message")?.takeIf { it.isNotBlank() }
         val error = obj?.strOrNull("error")
-        return CollectiveApiException(status, error, message ?: "Сервер Колективу відповів HTTP $status")
+        return CollectiveApiException(status, error, message ?: I18n.message("api.http", status))
     }
 
     /**
@@ -41,11 +41,11 @@ object ApiErrors {
             throw CollectiveApiException(
                 status,
                 "redirect",
-                "Сервер переадресував запит (HTTP $status): перевірте адресу сервера в Settings → Tools → Колектив",
+                I18n.message("api.redirect", status),
             )
         }
         if (status >= 400) throw fromResponse(status, body)
-        throw CollectiveApiException(status, "unexpected_status", "Неочікувана відповідь сервера Колективу: HTTP $status")
+        throw CollectiveApiException(status, "unexpected_status", I18n.message("api.unexpected", status))
     }
 }
 
@@ -136,18 +136,18 @@ class CollectiveApi(
         val response = try {
             client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
         } catch (e: IOException) {
-            throw CollectiveApiException(0, "connection", "Немає з'єднання з сервером Колективу ($base): ${e.javaClass.simpleName}")
+            throw CollectiveApiException(0, "connection", I18n.message("api.connection", base, e.javaClass.simpleName))
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            throw CollectiveApiException(0, "interrupted", "Запит перервано")
+            throw CollectiveApiException(0, "interrupted", I18n.message("api.interrupted"))
         } catch (e: IllegalArgumentException) {
-            throw CollectiveApiException(0, "bad_url", "Неправильна адреса сервера: $base")
+            throw CollectiveApiException(0, "bad_url", I18n.message("api.bad_url", base))
         }
         return ApiErrors.check(response.statusCode(), response.body(), expected)
     }
 
     companion object {
-        const val DEFAULT_REASON = "з PhpStorm"
+        val DEFAULT_REASON: String get() = I18n.message("reason.default")
         const val FEED_PAGE_LIMIT = 200
         val CONNECT_TIMEOUT: Duration = Duration.ofSeconds(5)
         val REQUEST_TIMEOUT: Duration = Duration.ofSeconds(15)

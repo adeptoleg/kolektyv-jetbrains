@@ -12,10 +12,11 @@ import com.intellij.ui.content.ContentFactory
  */
 class CollectiveToolWindowFactory : ToolWindowFactory {
     companion object {
-        const val ID = "Колектив"
+        const val ID = "Kolektyv"
     }
 
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
+        toolWindow.stripeTitle = I18n.message("product.name")
         val panel = CollectivePanel(project)
         val content = ContentFactory.getInstance().createContent(panel, "", false)
         // The content is disposed with the tool window, so the panel stops polling when the project closes.

@@ -148,11 +148,11 @@ data class CardBatchResult(
     /** Other failures by task id: the error text for the user. */
     val failed: Map<String, String>,
 ) {
-    /** Short Ukrainian status text for the failed tasks, or null when nothing failed. */
+    /** Short status text for the failed tasks, or null when nothing failed. */
     fun failureText(): String? {
         if (failed.isEmpty()) return null
         val first = failed.values.first()
-        return if (failed.size == 1) "Помилка картки задачі: $first" else "Не вдалося оновити задач: ${failed.size} ($first)"
+        return if (failed.size == 1) I18n.message("error.card", first) else I18n.message("error.cards", failed.size, first)
     }
 }
 
@@ -173,7 +173,7 @@ object CardBatch {
             } catch (e: CollectiveApiException) {
                 if (e.status == 404) missing += id else failed[id] = e.message
             } catch (e: RuntimeException) {
-                failed[id] = "неочікувана відповідь сервера (${e.javaClass.simpleName})"
+                failed[id] = I18n.message("error.unexpected_with", e.javaClass.simpleName)
             }
         }
         return CardBatchResult(cards, missing, failed)
@@ -201,7 +201,7 @@ class ActionStatus {
     }
 
     fun error(text: String) {
-        current = Result("Помилка: $text", true)
+        current = Result(I18n.message("error.prefix", text), true)
     }
 
     fun dismiss() {

@@ -153,12 +153,12 @@ object CardViews {
         return CardView(
             header = HeaderView(card.title, card.status, Decisions.spend(card)),
             decisions = Decisions.forTask(card.status).map { DecisionView(taskKey, it, taskKey !in decisionsInFlight) },
-            nodesTitle = if (card.status == TaskStatuses.PLAN_REVIEW) "План (вузли):" else "Вузли:",
+            nodesTitle = if (card.status == TaskStatuses.PLAN_REVIEW) I18n.message("card.plan_nodes") else I18n.message("card.nodes"),
             nodes = card.nodes.mapIndexed { i, n ->
                 val key = nodeKey(n.id)
                 NodeView(
                     n.id,
-                    "${i + 1}. ${n.title} — ${n.status}, спроб: ${n.attempts}",
+                    I18n.message("card.node", i + 1, n.title, n.status, n.attempts),
                     Decisions.forNode(n.status).map { DecisionView(key, it, key !in decisionsInFlight) },
                 )
             },

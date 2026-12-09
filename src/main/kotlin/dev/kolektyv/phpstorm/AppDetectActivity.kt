@@ -26,18 +26,18 @@ class AppDetectActivity : ProjectActivity {
         val found = DesktopLink.discover() ?: return
         val group = NotificationGroupManager.getInstance().getNotificationGroup(CollectivePanel.NOTIFICATION_GROUP)
         group.createNotification(
-            "Колектив",
-            "Знайдено застосунок Колектив (${found.url}). Підключити плагін до нього?",
+            I18n.message("product.name"),
+            I18n.message("app.found", found.url),
             NotificationType.INFORMATION,
-        ).addAction(NotificationAction.createSimpleExpiring("Підключити") {
+        ).addAction(NotificationAction.createSimpleExpiring(I18n.message("app.connect")) {
             ApplicationManager.getApplication().executeOnPooledThread {
                 val text = try {
                     DesktopLink.connect(DesktopLink.discover() ?: found)
-                    "Плагін підключено до застосунку Колектив — вікно «Колектив» праворуч."
+                    I18n.message("app.connected")
                 } catch (e: RuntimeException) {
-                    "Не вдалося підключитися: ${e.message}"
+                    I18n.message("app.connect_failed", e.message)
                 }
-                group.createNotification("Колектив", text, NotificationType.INFORMATION).notify(project)
+                group.createNotification(I18n.message("product.name"), text, NotificationType.INFORMATION).notify(project)
             }
         }).notify(project)
     }

@@ -5,7 +5,9 @@ import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.progress.ProgressManager
+import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.util.ThrowableComputable
+import com.intellij.ui.SimpleListCellRenderer
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPasswordField
 import com.intellij.ui.components.JBTextField
@@ -31,21 +33,26 @@ class CollectiveConfigurable : Configurable {
     private val tokenField = JBPasswordField()
     private val tokenState = JBLabel()
     private val testResult = JBLabel()
+    private val languageBox = ComboBox((listOf(I18n.AUTO) + I18n.LANGUAGES.map { it.first }).toTypedArray()).apply {
+        renderer = SimpleListCellRenderer.create("") { code ->
+            if (code == I18n.AUTO) I18n.message("settings.language_auto", I18n.LANGUAGES.first { it.first == I18n.systemLanguage() }.second)
+            else I18n.LANGUAGES.first { it.first == code }.second
+        }
+    }
     private var clearToken = false
     /** Id of the last «Перевірити з'єднання» request (EDT only); an older result or one from before an Apply is dropped. */
     private var testSeq = 0L
 
-    override fun getDisplayName(): String = "Колектив"
+    override fun getDisplayName(): String = I18n.message("product.name")
 
     override fun createComponent(): JComponent {
-        // The "Test connection" button (Ukrainian UI label per the project rule).
-        val testButton = JButton("Перевірити з'єднання").apply { addActionListener { testConnection() } }
-        val appButton = JButton("Підключити до застосунку Колектив").apply { addActionListener { connectToApp() } }
-        val clearButton = JButton("Видалити токен").apply {
+        val testButton = JButton(I18n.message("settings.test")).apply { addActionListener { testConnection() } }
+        val appButton = JButton(I18n.message("settings.connect_app")).apply { addActionListener { connectToApp() } }
+        val clearButton = JButton(I18n.message("settings.delete_token")).apply {
             addActionListener {
                 clearToken = true
                 tokenField.text = ""
-                tokenState.text = "Токен буде видалено після «Застосувати»"
+                tokenState.text = I18n.message("settings.token_will_delete")
             }
         }
         val buttons = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
@@ -54,12 +61,14 @@ class CollectiveConfigurable : Configurable {
             add(clearButton)
         }
         val p = FormBuilder.createFormBuilder()
-            .addLabeledComponent("Адреса сервера:", urlField)
-            .addLabeledComponent("API-токен:", tokenField)
+            .addLabeledComponent(I18n.message("settings.url"), urlField)
+            .addLabeledComponent(I18n.message("settings.token"), tokenField)
             .addComponentToRightColumn(tokenState)
-            .addComponentToRightColumn(JBLabel("Застосунок Колектив запущено — «Підключити до застосунку»: адреса й токен самі."))
-            .addComponentToRightColumn(JBLabel("Сервер Колективу — токен видає команда: php artisan collective:token <email>"))
+            .addComponentToRightColumn(JBLabel(I18n.message("settings.hint_app")))
+            .addComponentToRightColumn(JBLabel(I18n.message("settings.hint_server")))
             .addComponent(buttons)
+            .addLabeledComponent(I18n.message("settings.language"), languageBox)
+            .addComponentToRightColumn(JBLabel(I18n.message("settings.language_hint")))
             .addComponent(testResult)
             .addComponentFillVertically(JPanel(), 0)
             .panel
@@ -68,12 +77,15 @@ class CollectiveConfigurable : Configurable {
     }
 
     override fun isModified(): Boolean =
-        urlField.text.trim() != CollectiveSettings.getInstance().serverUrl || tokenField.password.isNotEmpty() || clearToken
+        urlField.text.trim() != CollectiveSettings.getInstance().serverUrl || tokenField.password.isNotEmpty() || clearToken ||
+            languageBox.item != CollectiveSettings.getInstance().language
 
     override fun apply() {
+        // the language needs no secret store: saved at once, used by every text built after this
+        (languageBox.item as String?)?.let { CollectiveSettings.getInstance().language = it }
         val url = urlField.text.trim().ifBlank { CollectiveSettings.DEFAULT_URL }
         if (ServerOrigin.of(url) == null) {
-            throw ConfigurationException("Неправильна адреса сервера: потрібна адреса http:// або https://")
+            throw ConfigurationException(I18n.message("settings.url_invalid"))
         }
         val newToken = String(tokenField.password)
         val remove = clearToken
@@ -103,13 +115,13 @@ class CollectiveConfigurable : Configurable {
                     false
                 }).get()
             },
-            "Зберігаю налаштування Колективу…",
+            I18n.message("settings.saving"),
             false,
             null,
         )
         if (failed) {
             // The form keeps the entered values (and the pending removal); the dialog stays open with this error.
-            throw ConfigurationException("Не вдалося зберегти токен: налаштування не змінено")
+            throw ConfigurationException(I18n.message("settings.save_failed"))
         }
         if (writeToken || urlChanged) {
             // New credentials: a pending or shown test result belongs to the old ones.
@@ -119,13 +131,14 @@ class CollectiveConfigurable : Configurable {
         if (writeToken) {
             tokenField.text = ""
             clearToken = false
-            tokenState.text = if (token != null) "Токен збережено" else "Токен видалено"
+            tokenState.text = if (token != null) I18n.message("settings.token_saved") else I18n.message("settings.token_deleted")
         }
     }
 
     override fun reset() {
         val url = CollectiveSettings.getInstance().serverUrl
         urlField.text = url
+        languageBox.item = CollectiveSettings.getInstance().language
         tokenField.text = ""
         clearToken = false
         testResult.text = ""
@@ -133,7 +146,7 @@ class CollectiveConfigurable : Configurable {
         ApplicationManager.getApplication().executeOnPooledThread {
             val has = !CollectiveToken.get(url).isNullOrBlank()
             ApplicationManager.getApplication().invokeLater({
-                tokenState.text = if (has) "Токен збережено (порожнє поле — не змінювати)" else "Токен не задано"
+                tokenState.text = if (has) I18n.message("settings.token_kept") else I18n.message("settings.token_none")
             }, modality)
         }
     }
@@ -146,17 +159,17 @@ class CollectiveConfigurable : Configurable {
         val modality = panel?.let { ModalityState.stateForComponent(it) } ?: ModalityState.any()
         val seq = ++testSeq
         val gen = CollectiveConnection.generations.current
-        testResult.text = "Перевіряю…"
+        testResult.text = I18n.message("settings.testing")
         ApplicationManager.getApplication().executeOnPooledThread {
             val text = try {
                 // A saved token is used only for its own origin: the token of server A never goes to server B.
                 val token = typed.ifBlank { if (clear) null else CollectiveToken.get(url) }
                 val status = CollectiveApi(url, token).status()
-                "З'єднання є: активних задач ${status.activeTasks.size}, відкритих питань ${status.openQuestions}"
+                I18n.message("settings.test_ok", status.activeTasks.size, status.openQuestions)
             } catch (e: CollectiveApiException) {
-                "Помилка: ${e.message}"
+                I18n.message("error.prefix", e.message)
             } catch (e: RuntimeException) {
-                "Помилка: неочікувана відповідь сервера"
+                I18n.message("error.prefix", I18n.message("error.unexpected"))
             }
             ApplicationManager.getApplication().invokeLater({
                 // A newer test or an Apply of new credentials made this result stale: never show it.
@@ -170,20 +183,20 @@ class CollectiveConfigurable : Configurable {
     private fun connectToApp() {
         val modality = panel?.let { ModalityState.stateForComponent(it) } ?: ModalityState.any()
         val seq = ++testSeq
-        testResult.text = "Шукаю застосунок Колектив…"
+        testResult.text = I18n.message("settings.searching")
         ApplicationManager.getApplication().executeOnPooledThread {
             val found = DesktopLink.discover()
             val text = if (found == null) {
-                "Застосунок не знайдено: запустіть Колектив (kolektyv-app) і спробуйте ще раз"
+                I18n.message("settings.app_not_found")
             } else try {
                 // the same serial writer as Apply: credential writes keep their order
                 tokenWriter.submit(Callable { DesktopLink.connect(found) }).get()
                 val status = CollectiveApi(found.url, found.token).status()
-                "Підключено до застосунку (${found.url}): активних задач ${status.activeTasks.size}, відкритих питань ${status.openQuestions}"
+                I18n.message("settings.app_ok", found.url, status.activeTasks.size, status.openQuestions)
             } catch (e: CollectiveApiException) {
-                "Застосунок знайдено, але: ${e.message}"
+                I18n.message("settings.app_error", e.message)
             } catch (e: Exception) {
-                "Не вдалося підключитися: ${e.message}"
+                I18n.message("app.connect_failed", e.message)
             }
             ApplicationManager.getApplication().invokeLater({
                 if (seq != testSeq) return@invokeLater
@@ -192,7 +205,7 @@ class CollectiveConfigurable : Configurable {
                     urlField.text = CollectiveSettings.getInstance().serverUrl
                     tokenField.text = ""
                     clearToken = false
-                    tokenState.text = "Токен застосунку збережено; адреса стежить за застосунком"
+                    tokenState.text = I18n.message("settings.app_token_saved")
                 }
             }, modality)
         }
