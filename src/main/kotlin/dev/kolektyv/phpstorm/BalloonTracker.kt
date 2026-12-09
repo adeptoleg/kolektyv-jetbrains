@@ -10,22 +10,22 @@ sealed class Alert(val taskId: String) {
     abstract val text: String
 
     class NewQuestion(val task: TaskCard, val question: Question) : Alert(task.id) {
-        override val title get() = "Колектив: нове питання"
+        override val title get() = I18n.message("alert.question")
         override val text get() = task.title + ": " + question.body
     }
 
     class StatusChanged(val task: TaskCard) : Alert(task.id) {
         override val title get() = when (task.status) {
-            TaskStatuses.PLAN_REVIEW -> "Колектив: план чекає рішення"
-            TaskStatuses.DONE -> "Колектив: задачу завершено"
-            TaskStatuses.PAUSED -> "Колектив: задачу призупинено"
-            else -> "Колектив: статус ${task.status}"
+            TaskStatuses.PLAN_REVIEW -> I18n.message("alert.plan_review")
+            TaskStatuses.DONE -> I18n.message("alert.done")
+            TaskStatuses.PAUSED -> I18n.message("alert.paused")
+            else -> I18n.message("alert.status", task.status)
         }
         override val text get() = task.title
     }
 
     class NodeBlocked(val task: TaskCard, val node: NodeInfo) : Alert(task.id) {
-        override val title get() = "Колектив: вузол заблоковано"
+        override val title get() = I18n.message("alert.blocked")
         override val text get() = task.title + ": " + node.title
     }
 }

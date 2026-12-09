@@ -25,13 +25,13 @@ object Decisions {
         if (status == NODE_BLOCKED) listOf(ACCEPT, RETRY, CANCEL) else emptyList()
 
     fun label(decision: String): String = when (decision) {
-        APPROVE -> "Затвердити план"
-        REJECT -> "Відхилити план"
-        PAUSE -> "Призупинити"
-        RESUME -> "Продовжити"
-        ACCEPT -> "Прийняти"
-        RETRY -> "Повторити"
-        CANCEL -> "Скасувати"
+        APPROVE -> I18n.message("decision.approve")
+        REJECT -> I18n.message("decision.reject")
+        PAUSE -> I18n.message("decision.pause")
+        RESUME -> I18n.message("decision.resume")
+        ACCEPT -> I18n.message("decision.accept")
+        RETRY -> I18n.message("decision.retry")
+        CANCEL -> I18n.message("decision.cancel")
         else -> decision
     }
 

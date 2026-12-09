@@ -1,6 +1,13 @@
-# Колектив для PhpStorm
+# Kolektyv for JetBrains IDEs
 
-Плагін показує кімнату багатоагентної системи «Колектив» просто в IDE — у вікні інструмента **Колектив** (праворуч).
+The task room of the [Kolektyv](https://kolektyv.calcula.top) multi-agent system for code inside PhpStorm and other
+IntelliJ-based IDEs: live feed, questions of the roles, plan and step decisions, jump to code, notifications. It talks
+to Kolektyv on your machine (the desktop app) or to your own Kolektyv server. Install from the JetBrains Marketplace
+(«Kolektyv»); MIT license. Documentation below is in Ukrainian.
+
+# Колектив для IDE JetBrains
+
+Плагін показує кімнату багатоагентної системи «Колектив» просто в IDE — у вікні інструмента **Колектив** / **Kolektyv** (праворуч).
 
 ## Що вміє (v0.4)
 
@@ -14,7 +21,7 @@
 - **Відкриті питання** задачі: у кожного поле відповіді і кнопка «Відповісти».
 - **Рішення по задачі**: «Затвердити план» / «Відхилити план» у статусі `plan_review` (план — це назви вузлів), «Призупинити» / «Продовжити».
 - **Рішення по вузлу** у статусі `blocked`: «Прийняти» / «Повторити» / «Скасувати».
-  Кожне рішення просить підтвердження «Так / Ні» і надсилає причину «з PhpStorm».
+  Кожне рішення просить підтвердження «Так / Ні» і надсилає причину «з IDE» (мовою інтерфейсу).
 - **Перехід до коду**: шляхи до файлів у стрічці та в питаннях клікабельні — `app/Services/Foo.php`,
   `app/Services/Foo.php:42`, а також абсолютні шляхи робочих копій `.../worktrees/<задача>/<вузол або _task>/<шлях>`.
   Клік відкриває файл поточного проєкту на потрібному рядку, якщо файл існує. URL і звичайні слова посиланнями не стають.
@@ -48,11 +55,14 @@
 
 Приймається лише `http://127.0.0.1` / `localhost` з портом — токен застосунку не піде на чужу адресу.
 
-**Settings → Tools → Колектив**:
+**Settings → Tools → Kolektyv**:
 
 - **Адреса сервера** — типово `http://127.0.0.1:18200`.
 - **API-токен** — зберігається лише в сховищі паролів IDE (PasswordSafe), не в XML налаштувань.
   Порожнє поле залишає збережений токен; кнопка «Видалити токен» видаляє його.
+- **Мова** — 32 мови сайту хаба; типово «автоматично» — мова системи (якої немає в списку — англійська). Нова мова —
+  у вікнах, відкритих після «Застосувати». Тексти — `src/main/resources/messages/KolektyvBundle[_<код>].properties`
+  (англійська — базова; набір ключів і заповнювачі `{0}` однакові в усіх — це перевіряє `I18nTest`).
 - Кнопка **«Перевірити з'єднання»** викликає `GET /api/v1/status` і показує результат або текст помилки сервера.
 
 ### Де взяти токен
@@ -68,12 +78,21 @@ php artisan collective:token <email>
 ## Збирання
 
 ```sh
-./gradlew buildPlugin
+./gradlew buildPlugin -PlocalIde=<тека встановленої IDE>   # без -PlocalIde — SDK PhpStorm (platformVersion) завантажується
 ```
 
-Без мережі (як у пісочниці Колективу): `sh scripts/verify.sh` — збирання і модульні тести офлайн.
+Без мережі (як у пісочниці Колективу): `sh scripts/verify.sh` — збирання і модульні тести офлайн
+(`KOLEKTYV_LOCAL_IDE` — тека IDE, `GRADLE_BIN`, `KOLEKTYV_DEV_HOME` — якщо не на машині автора).
 
-Готовий архів: `build/distributions/collective-phpstorm-0.3.0.zip`.
+Готовий архів: `build/distributions/*.zip`.
+
+## Випуск у JetBrains Marketplace
+
+- ID плагіна `dev.kolektyv.ide` — назавжди (Marketplace не дає його змінити).
+- Версія — з `-PpluginVersion=0.5.<n>`, нова на кожну збірку (Marketplace не приймає ту саму версію двічі).
+- Підпис і публікація беруть секрети лише із середовища: `KOLEKTYV_PLUGIN_CERT_CHAIN`, `KOLEKTYV_PLUGIN_PRIVATE_KEY`,
+  `KOLEKTYV_PLUGIN_KEY_PASSWORD` (`signPlugin`), `JETBRAINS_MARKETPLACE_TOKEN` (`publishPlugin`).
+- Кожне оновлення JetBrains переглядає вручну (строк не гарантовано); IDE людей оновлює плагін сама після схвалення.
 
 ## Встановлення з диска
 

@@ -102,6 +102,6 @@ class DecisionsTest {
 
     @Test
     fun defaultReason() {
-        assertEquals("з PhpStorm", CollectiveApi.DEFAULT_REASON)
+        assertEquals("з IDE", CollectiveApi.DEFAULT_REASON)
     }
 }

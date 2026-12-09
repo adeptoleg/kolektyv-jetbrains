@@ -19,6 +19,8 @@ class CollectiveSettings : PersistentStateComponent<CollectiveSettings.State> {
         var serverUrl: String = DEFAULT_URL
         /** Connected with «Підключити до застосунку»: follow the app's connect file (new port / token). */
         var followApp: Boolean = false
+        /** UI language: a code of [I18n.LANGUAGES] or [I18n.AUTO] (the system language). */
+        var language: String = I18n.AUTO
     }
 
     private var state = State()
@@ -39,6 +41,12 @@ class CollectiveSettings : PersistentStateComponent<CollectiveSettings.State> {
         get() = state.followApp
         set(value) {
             state.followApp = value
+        }
+
+    var language: String
+        get() = state.language.takeIf { it == I18n.AUTO || I18n.supported(it) } ?: I18n.AUTO
+        set(value) {
+            state.language = value.takeIf { it == I18n.AUTO || I18n.supported(it) } ?: I18n.AUTO
         }
 
     companion object {
@@ -71,7 +79,7 @@ object CollectiveToken {
 
     /** Stores [token] for the origin of [serverUrl]; a null or blank token removes it. */
     fun set(serverUrl: String, token: String?) {
-        val origin = ServerOrigin.of(serverUrl) ?: throw IllegalArgumentException("Неправильна адреса сервера")
+        val origin = ServerOrigin.of(serverUrl) ?: throw IllegalArgumentException(I18n.message("settings.bad_url"))
         val value = token?.trim()?.takeIf { it.isNotEmpty() }
         PasswordSafe.instance.setPassword(attributes(origin), value)
         cache[origin] = value ?: ""

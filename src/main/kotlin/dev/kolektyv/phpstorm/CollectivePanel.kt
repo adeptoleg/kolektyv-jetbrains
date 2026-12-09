@@ -137,7 +137,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     /** Sequence number of the next feed line; the line ids ([feedLineId]) stay the same when older lines are trimmed. */
     private var feedNextSeq = 0L
     private val messageField = JBTextField()
-    private val sendButton = JButton("Надіслати")
+    private val sendButton = JButton(I18n.message("panel.send"))
     /** Tasks with a message request in flight; the message field is locked only while such a task is selected. */
     private val messagesInFlight = mutableSetOf<String>()
     /** Message drafts of the tasks that are not selected, by task id. */
@@ -150,11 +150,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private var shownView: CardView? = null
 
     init {
-        picker.renderer = SimpleListCellRenderer.create("Задач немає") { it.label }
+        picker.renderer = SimpleListCellRenderer.create(I18n.message("panel.no_tasks")) { it.label }
         picker.addActionListener { if (!updatingPicker) onSelectionChanged() }
-        val refresh = JButton("Оновити").apply { addActionListener { pollNow() } }
-        val dismiss = JButton("Закрити").apply {
-            toolTipText = "Сховати результат дії"
+        val refresh = JButton(I18n.message("panel.refresh")).apply { addActionListener { pollNow() } }
+        val dismiss = JButton(I18n.message("panel.dismiss")).apply {
+            toolTipText = I18n.message("panel.dismiss_tip")
             addActionListener {
                 actionStatus.dismiss()
                 renderAction()
@@ -181,7 +181,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         }
 
         sendButton.addActionListener { sendMessage() }
-        messageField.emptyText.text = "Повідомлення в кімнату задачі"
+        messageField.emptyText.text = I18n.message("panel.message_hint")
         messageField.addActionListener { sendMessage() }
         val messageRow = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
             add(messageField, BorderLayout.CENTER)
@@ -383,8 +383,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             if (!plan.taskList && !plan.activeCards) return
             if (c.token.isNullOrBlank()) {
                 val text = if (CollectiveSettings.getInstance().followApp && DesktopLink.appDown) {
-                    "Застосунок Колектив не запущено — запустіть його (kolektyv-app), плагін підключиться сам"
-                } else "Задайте API-токен: Settings → Tools → Колектив (або «Підключити до застосунку»)"
+                    I18n.message("panel.app_down")
+                } else I18n.message("panel.no_token")
                 uiLive(gen, c) { setCardsStatus(text) }
                 return
             }
@@ -402,9 +402,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 } catch (e: CredentialReadFailed) {
                     throw e
                 } catch (e: CollectiveApiException) {
-                    failures += "Помилка: ${e.message}"
+                    failures += I18n.message("error.prefix", e.message)
                 } catch (e: RuntimeException) {
-                    failures += "Помилка: неочікувана відповідь сервера (${e.javaClass.simpleName})"
+                    failures += I18n.message("error.prefix", I18n.message("error.unexpected_with", e.javaClass.simpleName))
                 }
             }
             if (plan.activeCards) {
@@ -419,9 +419,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             // Handled before the connection-scoped check: [conn] can be unknown here (first read failed).
             credentialError(gen, e)
         } catch (e: CollectiveApiException) {
-            conn?.let { uiLive(gen, it) { setCardsStatus("Помилка: ${e.message}") } }
+            conn?.let { uiLive(gen, it) { setCardsStatus(I18n.message("error.prefix", e.message)) } }
         } catch (e: RuntimeException) {
-            conn?.let { uiLive(gen, it) { setCardsStatus("Помилка: неочікувана відповідь сервера (${e.javaClass.simpleName})") } }
+            conn?.let { uiLive(gen, it) { setCardsStatus(I18n.message("error.prefix", I18n.message("error.unexpected_with", e.javaClass.simpleName))) } }
         }
     }
 
@@ -435,7 +435,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             if (isLive(gen) && uiConn == e.conn && connections.isCurrent(e.conn) &&
                 CollectiveSettings.getInstance().serverUrl == e.url
             ) {
-                setCardsStatus("Помилка: не вдалося прочитати API-токен зі сховища паролів (${e.message})")
+                setCardsStatus(I18n.message("error.prefix", I18n.message("error.token_read", e.message)))
             }
         }
     }
@@ -479,11 +479,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         } catch (e: CredentialReadFailed) {
             // The card thread reads the same token and shows the error (see [credentialError]).
         } catch (e: CollectiveApiException) {
-            conn?.let { uiFeed(gen, it, sel) { setSelectedStatus("Помилка картки задачі: ${e.message}") } }
+            conn?.let { uiFeed(gen, it, sel) { setSelectedStatus(I18n.message("error.card", e.message)) } }
         } catch (e: RuntimeException) {
             conn?.let {
                 uiFeed(gen, it, sel) {
-                    setSelectedStatus("Помилка картки задачі: неочікувана відповідь сервера (${e.javaClass.simpleName})")
+                    setSelectedStatus(I18n.message("error.card", I18n.message("error.unexpected_with", e.javaClass.simpleName)))
                 }
             }
         }
@@ -542,9 +542,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         } catch (e: CredentialReadFailed) {
             // The card thread reads the same token and shows the error (see [credentialError]).
         } catch (e: CollectiveApiException) {
-            feedError(gen, conn, selected, "Помилка стрічки: ${e.message}")
+            feedError(gen, conn, selected, I18n.message("error.feed", e.message))
         } catch (e: RuntimeException) {
-            feedError(gen, conn, selected, "Помилка стрічки: неочікувана відповідь сервера (${e.javaClass.simpleName})")
+            feedError(gen, conn, selected, I18n.message("error.feed", I18n.message("error.unexpected_with", e.javaClass.simpleName)))
         }
     }
 
@@ -723,8 +723,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     }
 
     private fun renderHeader(h: HeaderView?) {
-        header.text = if (h == null) "Оберіть задачу" else "<html><b>" + PathLinks.escape(h.title) + "</b><br>Статус: " +
-            PathLinks.escape(h.status) + " · Витрачено / бюджет: " + PathLinks.escape(h.spend) + "</html>"
+        header.text = if (h == null) I18n.message("panel.pick_task") else "<html><b>" + PathLinks.escape(h.title) + "</b><br>" +
+            PathLinks.escape(I18n.message("panel.header", h.status, h.spend)) + "</html>"
     }
 
     private fun renderDecisions(view: CardView) {
@@ -753,7 +753,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         answerFields.keys.retainAll(openIds)
         answerButtons.keys.retainAll(openIds)
         questionPanes.keys.retainAll(openIds)
-        if (view.questions.isNotEmpty()) questionsPanel.add(JBLabel("Відкриті питання (${view.questions.size}):"))
+        if (view.questions.isNotEmpty()) questionsPanel.add(JBLabel(I18n.message("panel.questions", view.questions.size)))
         for (q in view.questions) {
             val html = "<html><body><i>" + PathLinks.escape(q.askedBy) + ":</i> " +
                 PathLinks.toHtml(q.body, ::projectFileExists) + "</body></html>"
@@ -762,9 +762,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 text.text = html
                 text.putClientProperty(HTML_KEY, html)
             }
-            val field = answerFields.getOrPut(q.id) { JBTextField().apply { emptyText.text = "Відповідь" } }
+            val field = answerFields.getOrPut(q.id) { JBTextField().apply { emptyText.text = I18n.message("panel.answer_hint") } }
             val send = answerButtons.getOrPut(q.id) {
-                JButton("Відповісти").apply {
+                JButton(I18n.message("panel.answer")).apply {
                     addActionListener { currentCard?.openQuestions?.firstOrNull { it.id == q.id }?.let { answer(it, field) } }
                 }
             }
@@ -885,7 +885,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         val target = base.resolve(relative).normalize()
         val file = if (target.startsWith(base)) LocalFileSystem.getInstance().findFileByNioFile(target) else null
         if (file == null || file.isDirectory) {
-            statusLine.text = "Файлу немає в проєкті: $relative"
+            statusLine.text = I18n.message("panel.no_file", relative)
             return
         }
         OpenFileDescriptor(project, file, maxOf(0, (line ?: 1) - 1), 0).navigate(true)
@@ -901,14 +901,14 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     // ---- actions ----
 
     private fun confirm(text: String): Boolean =
-        Messages.showYesNoDialog(project, text, "Колектив", Messages.getQuestionIcon()) == Messages.YES
+        Messages.showYesNoDialog(project, text, I18n.message("product.name"), Messages.getQuestionIcon()) == Messages.YES
 
     private fun taskKey(id: String) = CardViews.taskKey(id)
     private fun nodeKey(id: String) = CardViews.nodeKey(id)
 
     /** The decision is no longer valid for the current server state (another client decided meanwhile). */
     private fun staleDecision(): Nothing =
-        throw CollectiveApiException(409, "stale_decision", "стан змінився, рішення вже неактуальне — оновіть картку")
+        throw CollectiveApiException(409, "stale_decision", I18n.message("error.stale_decision"))
 
     /** After Yes, reloads the task card and sends [decision] only when the task status still allows it. */
     private fun decideTask(card: TaskCard, decision: String) {
@@ -916,7 +916,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         if (key in decisionsInFlight) return
         // The decision belongs to the connection of the click, also through the dialog, the check and the POST.
         val conn = uiConn
-        if (!confirm("Рішення «${Decisions.label(decision)}» ($decision) для задачі «${card.title}»?")) return
+        if (!confirm(I18n.message("confirm.task", Decisions.label(decision), decision, card.title))) return
         runDecision(conn, key) { s ->
             if (decision !in Decisions.forTask(s.api.task(card.id).status)) staleDecision()
             s.ensure()
@@ -929,7 +929,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         val key = nodeKey(node.id)
         if (key in decisionsInFlight) return
         val conn = uiConn
-        if (!confirm("Рішення «${Decisions.label(decision)}» ($decision) для вузла «${node.title}»?")) return
+        if (!confirm(I18n.message("confirm.node", Decisions.label(decision), decision, node.title))) return
         runDecision(conn, key) { s ->
             val fresh = s.api.task(taskId).nodes.firstOrNull { it.id == node.id } ?: staleDecision()
             if (decision !in Decisions.forNode(fresh.status)) staleDecision()
@@ -946,7 +946,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         if (conn != uiConn || !connections.isCurrent(conn)) return
         if (!decisionsInFlight.add(key)) return
         rerenderCard()
-        runAction(conn, "Рішення надіслано", onFinish = {
+        runAction(conn, I18n.message("done.decision"), onFinish = {
             decisionsInFlight -= key
             rerenderCard()
         }, call = call)
@@ -968,7 +968,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         answerButtons[q.id]?.isEnabled = false
         runAction(
             conn,
-            "Відповідь надіслано",
+            I18n.message("done.answer"),
             onSuccess = { field.text = "" },
             onFinish = {
                 answersInFlight -= q.id
@@ -995,7 +995,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         sendButton.isEnabled = false
         runAction(
             conn,
-            "Повідомлення надіслано",
+            I18n.message("done.message"),
             onSuccess = {
                 if (selectedTaskId == taskId) messageField.text = "" else if (drafts[taskId] == draft) drafts -= taskId
             },
@@ -1064,7 +1064,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             } catch (e: CollectiveApiException) {
                 e.message
             } catch (e: RuntimeException) {
-                "неочікувана відповідь сервера"
+                I18n.message("error.unexpected")
             }
             ui {
                 if (outcome === StaleConnection || conn != uiConn || !connections.isCurrent(conn)) return@ui

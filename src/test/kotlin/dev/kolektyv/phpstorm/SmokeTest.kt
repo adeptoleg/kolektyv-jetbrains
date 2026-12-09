@@ -6,6 +6,6 @@ import org.junit.Test
 class SmokeTest {
     @Test
     fun toolWindowIdIsStable() {
-        assertEquals("Колектив", CollectiveToolWindowFactory.ID)
+        assertEquals("Kolektyv", CollectiveToolWindowFactory.ID)
     }
 }

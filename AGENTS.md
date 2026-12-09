@@ -1,6 +1,6 @@
 # collective-phpstorm
 
-PhpStorm / IntelliJ plugin «Колектив»: the room of the Collective multi-agent system (Laravel app on
+PhpStorm / IntelliJ plugin «Kolektyv» (id `dev.kolektyv.ide`): the room of the Collective multi-agent system (Laravel app on
 `http://127.0.0.1:18200`) inside the IDE.
 
 ## Build and test
@@ -9,7 +9,7 @@ PhpStorm / IntelliJ plugin «Колектив»: the room of the Collective mult
   only dependencies already in the Gradle cache resolve. **Do not add new dependencies** (they cannot be downloaded).
   Available: the IntelliJ Platform of the local PhpStorm 2026.3 (build 263, Kotlin 2.4 stdlib, Gson
   `com.google.gson`, Swing / JB UI), JUnit 4.13.2 for tests.
-- Kotlin, JVM 21. Package `dev.kolektyv.phpstorm`. Plugin descriptor `src/main/resources/META-INF/plugin.xml`.
+- Kotlin, JVM 21. Package `dev.kolektyv.phpstorm` (kept; the plugin id is `dev.kolektyv.ide`). Plugin descriptor `src/main/resources/META-INF/plugin.xml`.
 - Unit tests (`src/test/kotlin`) cover pure logic only (JSON parsing, mapping, formatting) — no IDE test framework.
 
 ## Collective HTTP API
@@ -22,6 +22,6 @@ PhpStorm / IntelliJ plugin «Колектив»: the room of the Collective mult
 
 ## Rules
 
-- User-facing text — Ukrainian; code, identifiers, comments — English.
+- User-facing text — only through `I18n.message(key)` with keys in `src/main/resources/messages/KolektyvBundle*.properties` (English base + 31 languages, same keys and placeholders — `I18nTest`); Ukrainian is the source of meaning. Code, identifiers, comments — English.
 - The token is a secret: store it in `PasswordSafe`, never in settings XML, logs or notifications.
 - Network calls never on the EDT: background thread / coroutine, UI updates via `invokeLater`.

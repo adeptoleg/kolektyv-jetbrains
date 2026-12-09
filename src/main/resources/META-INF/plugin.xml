@@ -1,14 +1,37 @@
 <idea-plugin>
-    <id>dev.kolektyv.phpstorm</id>
-    <name>Колектив</name>
-    <vendor>kolektyv</vendor>
-    <description>Room of the Collective multi-agent system inside the IDE: feed, questions, decisions, jump to code.</description>
+    <!-- Stable forever after the first Marketplace upload: never change. -->
+    <id>dev.kolektyv.ide</id>
+    <name>Kolektyv</name>
+    <vendor url="https://kolektyv.calcula.top" email="adeptoleg@gmail.com">Kolektyv</vendor>
+    <description><![CDATA[
+<p>The task room of the Kolektyv multi-agent system for code, right in the IDE.</p>
+<p>Kolektyv is a team of AI models that splits your task into steps, writes the code in a separate branch of your
+repository and checks it itself. Decisions stay with you. This plugin brings the room of a task into the IDE:</p>
+<ul>
+  <li>live feed of the task: who does what, which files change;</li>
+  <li>open questions of the roles — answer them without leaving the editor;</li>
+  <li>approve or reject the plan, pause or resume a task, decide on a blocked step;</li>
+  <li>file paths in the feed open the file at the line;</li>
+  <li>notifications when a question, a plan or a blocked step waits for you.</li>
+</ul>
+<p>The plugin needs Kolektyv running on your machine (the Kolektyv desktop app — one click «Connect») or a Kolektyv
+server of your own (URL and API token in <i>Settings → Tools → Kolektyv</i>). It talks only to that address; it sends
+no telemetry.</p>
+<p>Interface in 32 European languages (Ukrainian, English, German, French, Spanish, Polish and others):
+automatic from the system language or chosen in the settings.</p>
+]]></description>
+    <change-notes><![CDATA[
+<ul>
+  <li>Interface in 32 languages, language choice in the settings.</li>
+  <li>New plugin id for the JetBrains Marketplace: remove an older version installed from disk before installing this one.</li>
+</ul>
+]]></change-notes>
     <depends>com.intellij.modules.platform</depends>
     <extensions defaultExtensionNs="com.intellij">
-        <toolWindow id="Колектив" anchor="right" factoryClass="dev.kolektyv.phpstorm.CollectiveToolWindowFactory"/>
+        <toolWindow id="Kolektyv" anchor="right" factoryClass="dev.kolektyv.phpstorm.CollectiveToolWindowFactory"/>
         <applicationService serviceImplementation="dev.kolektyv.phpstorm.CollectiveSettings"/>
         <applicationConfigurable parentId="tools" id="dev.kolektyv.phpstorm.settings"
-                                 displayName="Колектив" instance="dev.kolektyv.phpstorm.CollectiveConfigurable"/>
+                                 displayName="Kolektyv" instance="dev.kolektyv.phpstorm.CollectiveConfigurable"/>
         <notificationGroup id="Kolektyv" displayType="BALLOON"/>
         <postStartupActivity implementation="dev.kolektyv.phpstorm.AppDetectActivity"/>
     </extensions>
