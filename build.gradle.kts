@@ -20,6 +20,7 @@ dependencies {
         // without it: the PhpStorm SDK of platformVersion is downloaded (CI)
         val localIde = providers.gradleProperty("localIde").orNull
         if (localIde.isNullOrBlank()) phpstorm(providers.gradleProperty("platformVersion")) else local(localIde)
+        zipSigner()   // signPlugin (Marketplace ZIP Signer); resolved only when signing
     }
     testImplementation("junit:junit:4.13.2")
 }
