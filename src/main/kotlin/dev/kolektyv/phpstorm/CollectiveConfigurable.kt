@@ -7,10 +7,10 @@ import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.util.ThrowableComputable
-import com.intellij.ui.SimpleListCellRenderer
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPasswordField
 import com.intellij.ui.components.JBTextField
+import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.ui.FormBuilder
 import java.awt.FlowLayout
@@ -34,12 +34,9 @@ class CollectiveConfigurable : Configurable {
     private val tokenState = JBLabel()
     private val testResult = JBLabel()
     private val languageBox = ComboBox((listOf(I18n.AUTO) + I18n.LANGUAGES.map { it.first }).toTypedArray()).apply {
-        renderer = SimpleListCellRenderer.create { label, code, _ ->
-            label.text = when (code) {
-                null -> ""
-                I18n.AUTO -> I18n.message("settings.language_auto", I18n.LANGUAGES.first { it.first == I18n.systemLanguage() }.second)
-                else -> I18n.LANGUAGES.first { it.first == code }.second
-            }
+        renderer = textListCellRenderer("") { code ->
+            if (code == I18n.AUTO) I18n.message("settings.language_auto", I18n.LANGUAGES.first { it.first == I18n.systemLanguage() }.second)
+            else I18n.LANGUAGES.first { it.first == code }.second
         }
     }
     private var clearToken = false
