@@ -21,9 +21,12 @@ cat > "$t/repo/gradlew" <<'STUB'
 } >> spy.log
 v=$(echo "$*" | sed -n 's/.*-PpluginVersion=\([^ ]*\).*/\1/p')
 mkdir -p build/distributions && echo zip > "build/distributions/collective-phpstorm-$v.zip"
+# a hostile build points the host at a file outside the build: the archive itself, or a directory above it
+[ -e symlink-zip ] && ln -sf @T@/outside.zip "build/distributions/collective-phpstorm-$v.zip"
+[ -e symlink-dir ] && rm -rf build && ln -s @T@/outside-dir build
 [ ! -e fail-build ]   # the sandbox clears the environment: a marker file
 STUB
-sed -i "s|@SECRETS@|$t/secrets|; s|@HOME@|$HOME|; s|@REPO@|$t/repo|g" "$t/repo/gradlew"   # the sandbox clears the environment
+sed -i "s|@SECRETS@|$t/secrets|; s|@HOME@|$HOME|; s|@REPO@|$t/repo|g; s|@T@|$t|g" "$t/repo/gradlew"   # the sandbox clears the environment
 chmod +x "$t/repo/gradlew"
 echo spy.log > "$t/repo/.gitignore"; echo build/ >> "$t/repo/.gitignore"
 git init -q "$t/repo" && g add . && g commit -qm one
@@ -38,8 +41,9 @@ STUB
 cat > "$t/curl" <<'STUB'
 #!/bin/sh
 echo "upload: $*" >> "$LOG"
-while [ $# -gt 0 ]; do case $1 in -H) echo "header: $(cat "${2#@}")" >> "$LOG";; esac; shift; done
-[ -n "${FAIL_UPLOAD:-}" ] && { printf 400; exit 0; }; printf 200
+while [ $# -gt 0 ]; do case $1 in -H) echo "header: $(cat "${2#@}")" >> "$LOG";; -o) o=$2;; -F) f=${2#file=@};; esac; shift; done
+echo "uploaded: $(cat "$f")" >> "$LOG"
+printf '%s' "${ANSWER:-ok}" > "$o"; printf '%s' "${CODE:-200}"
 STUB
 chmod +x "$t/sign" "$t/curl"
 export KOLEKTYV_SECRETS="$t/secrets" KOLEKTYV_PLUGIN_STATE="$t/state" KOLEKTYV_LOCAL_IDE="$t/ide" \
@@ -64,8 +68,8 @@ run || no "second run"
 ok "published commit is not published again"
 
 g commit -qm two --allow-empty
-FAIL_UPLOAD=1 run && no "failed upload exits non-zero"
-grep -q "0.5.2.*HTTP 400" "$t/out" || no "failure names the version and the HTTP code"
+CODE=400 ANSWER="bad plugin" run && no "failed upload exits non-zero"
+grep -q "0.5.2.*HTTP 400 bad plugin" "$t/out" || no "failure names the version, the HTTP code and the answer"
 run || no "run after failure"
 [ ! -s "$LOG" ] && grep -q "failed before" "$t/out" || no "failed commit is not retried"
 ok "failed commit is not retried"
@@ -85,3 +89,36 @@ printf 'JETBRAINS_MARKETPLACE_TOKEN=perm-x\n' > "$t/secrets"
 run && no "missing key exits non-zero"
 grep -q "missing in the secrets file" "$t/out" && ! grep -q "^upload" "$LOG" || no "no upload without the key"
 ok "no upload when the secrets file lacks the key"
+
+printf 'KOLEKTYV_PLUGIN_PRIVATE_KEY_B64=%s\nKOLEKTYV_PLUGIN_CERT_CHAIN_B64=%s\nKOLEKTYV_PLUGIN_KEY_PASSWORD_B64=%s\nJETBRAINS_MARKETPLACE_TOKEN=perm-x\n' \
+    "$(base64 -w0 "$t/key.pem")" "$(printf 'CHAIN' | base64)" "$(printf pw | base64)" > "$t/secrets"
+echo "outside secret" > "$t/outside.zip"
+mkdir -p "$t/outside-dir/distributions"
+for m in symlink-zip symlink-dir; do
+    touch "$t/repo/$m" && g add "$m" && g commit -qm "$m"
+    v="0.5.$(g rev-list --count HEAD)"
+    echo "outside secret" > "$t/outside-dir/distributions/collective-phpstorm-$v.zip"
+    run && no "$m: exits non-zero"
+    grep -q "inside the build directory" "$t/out" && ! grep -q "^upload" "$LOG" && ! grep -q "outside secret" "$LOG" \
+        || no "$m: the host does not read or sign a file outside the build"
+    g rm -q "$m" && g commit -qm "no $m"
+done
+ok "a symlink to a file or a directory outside the build is not signed"
+
+g commit -qm transient --allow-empty
+for i in 1 2; do
+    CODE=503 run && no "503: exits non-zero"
+    grep -q "attempt $i of 6, the next run retries" "$t/out" && ! grep -qx "$(g rev-parse HEAD)" "$t/state/failed" || no "503: attempt $i, no failed mark"
+done
+CODE=400 ANSWER="Plugin update with this version already exists" run || no "ambiguous earlier upload went through"
+grep -q "uploaded by an earlier attempt" "$t/out" && [ ! -e "$t/state/retry" ] && [ ! -e "$t/state/failed" ] || no "already uploaded counts as published"
+ok "HTTP 5xx is retried by the next runs; a version an earlier attempt uploaded counts as published"
+
+g commit -qm limit --allow-empty
+CODE=000 KOLEKTYV_RETRIES=2 run && no "000: exits non-zero"
+CODE=000 KOLEKTYV_RETRIES=2 run && no "000 again: exits non-zero"
+grep -q "attempt 2 of 2)" "$t/out" && grep -qx "$(g rev-parse HEAD)" "$t/state/failed" || no "after the last attempt the commit is failed"
+CODE=400 ANSWER="already exists" run
+grep -q "failed before" "$t/out" || no "failed after the limit is not retried"
+ok "temporary failures stop after the limit"
+

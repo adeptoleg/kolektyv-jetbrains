@@ -1,13 +1,15 @@
 #!/bin/sh
 # Publishes origin/main to JetBrains Marketplace when it changed. Run by the systemd timer of the maintainer's
 # machine (scripts/systemd/, README «Автоматичні випуски») from a dedicated clone that only follows origin/main —
-# code a human merged. One version per commit: 0.5.<commit count>; a commit is published once, and a failed one is
-# not retried (a new commit or removing $STATE/failed retries it).
+# code a human merged. One version per commit: 0.5.<commit count>; a commit is published once. A temporary failure
+# (network, HTTP 000 / 429 / 5xx) is retried by the next runs of the timer (hourly), at most $RETRIES times; any
+# other failure is final for the commit (a new commit or removing $STATE/failed retries it).
 #
-# Secrets never meet the build. 1) Build and tests run in a bwrap sandbox that sees only the clone, its own Gradle
-# home and the IDE (read-only) — not $HOME, not the secrets file. 2) Gradle is not used to sign or publish: the
-# pinned Marketplace ZIP Signer (sha256 below) signs the built zip, curl uploads it; the key, its password and the
-# token go through files in a private directory and fd, never argv or the environment of the build.
+# Secrets never meet the build. 1) Build and tests run in a bwrap sandbox over a fresh `git archive` of the commit
+# with a fresh Gradle home and the IDE read-only — no .git, no $HOME, no secrets file, no environment; the archive
+# leaves it through a second sandbox (no symlink out). 2) Gradle is not used to sign or publish: the pinned
+# Marketplace ZIP Signer (sha256 below) signs and verifies the zip, curl uploads it; the key, its password and the
+# token go through files in a private directory and stdin, never argv or the environment of the build.
 set -eu
 SECRETS=${KOLEKTYV_SECRETS:?KOLEKTYV_SECRETS: env file with KOLEKTYV_PLUGIN_*_B64 and JETBRAINS_MARKETPLACE_TOKEN}
 STATE=${KOLEKTYV_PLUGIN_STATE:-$HOME/.local/state/kolektyv-plugin-release}
@@ -18,6 +20,7 @@ SIGNER_URL=https://repo1.maven.org/maven2/org/jetbrains/marketplace-zip-signer/0
 SIGNER_SHA=fc48b8a4165907e8164fc2a1256ed0d0fe6f7b25acb33ac48660ab13e7f64bb8
 SIGN=${KOLEKTYV_SIGN:-}   # tests: a stub instead of `java -jar <signer> sign`
 CURL=${KOLEKTYV_CURL:-curl}   # tests: a stub upload
+RETRIES=${KOLEKTYV_RETRIES:-6}
 cd "$(dirname "$0")/.."
 head=$(git rev-parse HEAD)
 mkdir -p "$STATE"
@@ -30,6 +33,15 @@ version="0.5.$(git rev-list --count HEAD)"
 fail() {
     echo "$head" > "$STATE/failed"
     echo "release: $version ($head): $1" >&2
+    exit 1
+}
+# temporary failure: no `failed` mark, the next run tries again; after $RETRIES attempts it is final
+transient() {
+    n=$(awk -v h="$head" '$1 == h { print $2 }' "$STATE/retry" 2>/dev/null || :)
+    n=$(( ${n:-0} + 1 ))
+    [ "$n" -ge "$RETRIES" ] && fail "$1 (attempt $n of $RETRIES)"
+    echo "$head $n" > "$STATE/retry"
+    echo "release: $version ($head): $1 (attempt $n of $RETRIES, the next run retries)" >&2
     exit 1
 }
 [ -r "$SECRETS" ] || fail "no secrets file"
@@ -51,8 +63,16 @@ bwrap --unshare-all --share-net --die-with-parent --new-session \
     --chdir "$run/src" \
     ./gradlew --no-daemon -q -PlocalIde="$LOCAL_IDE" -PpluginVersion="$version" buildPlugin test \
     || fail "build or tests failed"
-zip="$run/src/build/distributions/collective-phpstorm-$version.zip"
-[ -f "$zip" ] || fail "no $zip after the build"
+# The archive leaves the build through a second sandbox that sees only the build directory: a symlink the build
+# left (on the file or on any directory above it) cannot point the host at a file outside — it resolves to nothing.
+art="$STATE/artifact"
+rm -rf "$art" && mkdir -p "$art"
+bwrap --unshare-all --die-with-parent --new-session \
+    --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --dev /dev \
+    --ro-bind "$run/src" /build --bind "$art" /out --clearenv --setenv PATH /usr/bin \
+    sh -c 'test -f "$1" && cat "$1" > /out/plugin.zip' _ "/build/build/distributions/collective-phpstorm-$version.zip" \
+    || fail "no build/distributions/collective-phpstorm-$version.zip inside the build directory"
+zip="$art/plugin.zip"
 
 # 2. Sign and upload outside the sandbox and outside Gradle.
 v() { grep -m1 "^$1=" "$SECRETS" | cut -d= -f2-; }
@@ -71,7 +91,7 @@ if [ -z "$SIGN" ]; then
     jar="$STATE/marketplace-zip-signer-0.1.45-cli.jar"
     echo "$SIGNER_SHA  $jar" | sha256sum -c --status 2>/dev/null \
         || { curl -sSfL -o "$jar" "$SIGNER_URL" && echo "$SIGNER_SHA  $jar" | sha256sum -c --status; } \
-        || { rm -f "$jar"; fail "Marketplace ZIP Signer: download or sha256 does not match"; }
+        || { rm -f "$jar"; transient "Marketplace ZIP Signer: download failed or sha256 does not match"; }
     SIGN="java -jar $jar sign"
 fi
 signed="$priv/collective-phpstorm-$version-signed.zip"
@@ -82,8 +102,18 @@ fi
 printf 'Authorization: Bearer %s\n' "$(v JETBRAINS_MARKETPLACE_TOKEN)" > "$priv/auth"
 code=$($CURL -sS -o "$priv/answer" -w '%{http_code}' -H @"$priv/auth" \
     --form-string xmlId="$PLUGIN_ID" -F file=@"$signed" "$UPLOAD") || code=000
-[ "$code" = 200 ] || fail "upload: HTTP $code $(head -c 300 "$priv/answer" 2>/dev/null | tr '\n' ' ')"
+answer=$(head -c 300 "$priv/answer" 2>/dev/null | tr '\n' ' ')
+case $code in
+    200) ;;
+    000 | 429 | 5??) transient "upload: HTTP $code $answer" ;;
+    *)  # after an ambiguous attempt (timeout, 5xx) the upload may have gone through: Marketplace refuses the version
+        if awk -v h="$head" '$1 == h { f = 1 } END { exit !f }' "$STATE/retry" 2>/dev/null && echo "$answer" | grep -qi "already"; then
+            echo "release: $version was uploaded by an earlier attempt"
+        else
+            fail "upload: HTTP $code $answer"
+        fi ;;
+esac
 
 echo "$head" > "$STATE/published"
-rm -f "$STATE/failed"
+rm -f "$STATE/failed" "$STATE/retry"
 echo "release: published $version ($head)"
