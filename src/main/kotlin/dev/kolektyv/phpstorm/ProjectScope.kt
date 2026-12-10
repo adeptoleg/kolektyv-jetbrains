@@ -217,11 +217,25 @@ object ScopeRules {
 /** What the tool window asks the user to do first (the line above the task picker). */
 enum class SetupStep { CONNECT_APP, OPEN_SETTINGS, ADD_FOLDER, NONE }
 
-/** Pure rule of [SetupStep]: connect first (to the running app when there is one), then add the folder. */
+/**
+ * The state of the link to the server as the last poll saw it. A token alone is not a connection: only a task list the
+ * server answered makes it [OK]; a refused token ([REJECTED]) or no answer ([UNREACHABLE]) keeps the way to fix it open.
+ */
+enum class Link { UNKNOWN, NO_TOKEN, REJECTED, UNREACHABLE, OK }
+
+/** Pure rules of [SetupStep] and [Link]: connect first (to the running app when there is one), then add the folder. */
 object Setup {
-    fun step(connected: Boolean?, appFound: Boolean, scope: Scope?): SetupStep = when {
-        connected == false -> if (appFound) SetupStep.CONNECT_APP else SetupStep.OPEN_SETTINGS
-        scope == Scope.Unbound -> SetupStep.ADD_FOLDER
-        else -> SetupStep.NONE
+    fun step(link: Link, appFound: Boolean, scope: Scope?): SetupStep = when (link) {
+        Link.NO_TOKEN, Link.REJECTED -> if (appFound) SetupStep.CONNECT_APP else SetupStep.OPEN_SETTINGS
+        Link.UNREACHABLE -> SetupStep.OPEN_SETTINGS
+        Link.OK -> if (scope == Scope.Unbound) SetupStep.ADD_FOLDER else SetupStep.NONE
+        Link.UNKNOWN -> SetupStep.NONE
+    }
+
+    /** The link after a failed task list: 401/403 — the token was refused; 0 — no answer; else the server is there. */
+    fun afterFailure(status: Int): Link = when (status) {
+        401, 403 -> Link.REJECTED
+        0 -> Link.UNREACHABLE
+        else -> Link.OK
     }
 }

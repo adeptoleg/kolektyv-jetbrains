@@ -129,15 +129,30 @@ class TaskTabsTest {
     @Test
     fun setupAsksToConnectFirstThenToAddTheFolder() {
         val bound = Scope.Bound(p("a", "/w/a"), chosen = false)
-        // not connected: the running app first, else the settings (also when a scope of an old connection is known)
-        assertEquals(SetupStep.CONNECT_APP, Setup.step(false, appFound = true, scope = bound))
-        assertEquals(SetupStep.OPEN_SETTINGS, Setup.step(false, appFound = false, scope = null))
+        // no token: the running app first, else the settings (also when a scope of an old connection is known)
+        assertEquals(SetupStep.CONNECT_APP, Setup.step(Link.NO_TOKEN, appFound = true, scope = bound))
+        assertEquals(SetupStep.OPEN_SETTINGS, Setup.step(Link.NO_TOKEN, appFound = false, scope = null))
         // connected, folder unknown to the Collective: add it
-        assertEquals(SetupStep.ADD_FOLDER, Setup.step(true, appFound = false, scope = Scope.Unbound))
-        assertEquals(SetupStep.NONE, Setup.step(true, appFound = true, scope = bound))
-        assertEquals(SetupStep.NONE, Setup.step(true, appFound = false, scope = Scope.All))
-        // not known yet: nothing to ask
-        assertEquals(SetupStep.NONE, Setup.step(null, appFound = true, scope = null))
+        assertEquals(SetupStep.ADD_FOLDER, Setup.step(Link.OK, appFound = false, scope = Scope.Unbound))
+        assertEquals(SetupStep.NONE, Setup.step(Link.OK, appFound = true, scope = bound))
+        assertEquals(SetupStep.NONE, Setup.step(Link.OK, appFound = false, scope = Scope.All))
+        // not known yet (a token, no answer yet): nothing to ask
+        assertEquals(SetupStep.NONE, Setup.step(Link.UNKNOWN, appFound = true, scope = null))
+    }
+
+    @Test
+    fun aTokenTheServerRefusesIsNoConnection() {
+        // review of PR #6: a token alone is not a connection — a refused one or no answer keeps the way to fix it
+        val bound = Scope.Bound(p("a", "/w/a"), chosen = false)
+        assertEquals(Link.REJECTED, Setup.afterFailure(401))
+        assertEquals(Link.REJECTED, Setup.afterFailure(403))
+        assertEquals(Link.UNREACHABLE, Setup.afterFailure(0))
+        assertEquals(Link.OK, Setup.afterFailure(500))   // the server is there, the error is in the status line
+        assertEquals(SetupStep.OPEN_SETTINGS, Setup.step(Setup.afterFailure(401), appFound = false, scope = bound))
+        assertEquals(SetupStep.CONNECT_APP, Setup.step(Setup.afterFailure(401), appFound = true, scope = bound))
+        assertEquals(SetupStep.OPEN_SETTINGS, Setup.step(Setup.afterFailure(0), appFound = true, scope = bound))
+        // fixed: the next task list the server answers hides the button
+        assertEquals(SetupStep.NONE, Setup.step(Link.OK, appFound = true, scope = bound))
     }
 
     @Test

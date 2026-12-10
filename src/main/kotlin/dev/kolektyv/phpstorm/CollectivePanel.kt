@@ -123,8 +123,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private val scopeChange = JButton(I18n.message("scope.change"))
     /** The first thing to do ([Setup]): connect, open the settings or add the folder; hidden when nothing is missing. */
     private val setupButton = JButton()
-    /** EDT: null until the card thread knows; false — no token (or the app is down); [appFound] — the app runs here. */
-    private var connected: Boolean? = null
+    /** EDT: the link as the last task list saw it ([Setup]); [appFound] — the Kolektyv app runs on this computer. */
+    private var link = Link.UNKNOWN
     private var appFound = false
     private val openTab = JButton(I18n.message("tab.open"))
     private val header = JBLabel()
@@ -409,19 +409,13 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 val text = if (CollectiveSettings.getInstance().followApp && DesktopLink.appDown) {
                     I18n.message("panel.app_down")
                 } else I18n.message("panel.no_token")
-                // the panel offers «Підключити» when the app runs here (file read: on this thread, not the EDT)
-                val found = try {
-                    DesktopLink.discover() != null
-                } catch (_: RuntimeException) {
-                    false
-                }
+                val found = appRunsHere()
                 uiLive(gen, c) {
                     setCardsStatus(text)
-                    setConnected(false, found)
+                    setLink(Link.NO_TOKEN, found)
                 }
                 return
             }
-            uiLive(gen, c) { setConnected(true, false) }
             val api = CollectiveApi(c.url, c.token)
             val check = { ensureLive(gen, c) }
             val failures = mutableListOf<String>()
@@ -432,7 +426,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                     val entries = poller.loadTaskList(api, c, gen, check)
                     uiLive(gen, c) {
                         setPickerEntries(entries)
-                        renderScope()
+                        setLink(Link.OK, false)
                     }
                 } catch (e: PollStopped) {
                     throw e
@@ -440,6 +434,10 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                     throw e
                 } catch (e: CollectiveApiException) {
                     failures += I18n.message("error.prefix", e.message)
+                    // a refused token or no answer: the setup line offers the way to fix it again
+                    val next = Setup.afterFailure(e.status)
+                    val found = next == Link.REJECTED && appRunsHere()
+                    uiLive(gen, c) { setLink(next, found) }
                 } catch (e: RuntimeException) {
                     failures += I18n.message("error.prefix", I18n.message("error.unexpected_with", e.javaClass.simpleName))
                 }
@@ -604,7 +602,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private fun resetConnection(conn: Long) {
         if (conn <= uiConn) return
         uiConn = conn
-        connected = null
+        link = Link.UNKNOWN
         updatingPicker = true
         try {
             pickerModel.removeAllElements()
@@ -676,9 +674,15 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         if (statusLine.text != text) statusLine.text = text
     }
 
-    private fun setConnected(value: Boolean, found: Boolean) {
-        if (connected == value && appFound == found) return
-        connected = value
+    /** Card thread: does the Kolektyv app run here (its connect file is there)? A file read, never on the EDT. */
+    private fun appRunsHere(): Boolean = try {
+        DesktopLink.discover() != null
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    private fun setLink(value: Link, found: Boolean) {
+        link = value
         appFound = found
         renderScope()
     }
@@ -689,10 +693,12 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
      */
     private fun renderScope() {
         val scope = ProjectScopes.getInstance(project).current(uiConn)
-        val step = Setup.step(connected, appFound, scope)
-        val text = when (step) {
-            SetupStep.CONNECT_APP -> I18n.message("setup.app_found")
-            SetupStep.OPEN_SETTINGS -> I18n.message("setup.no_app")
+        val step = Setup.step(link, appFound, scope)
+        val text = when {
+            link == Link.REJECTED -> I18n.message(if (appFound) "setup.rejected_app" else "setup.rejected")
+            link == Link.UNREACHABLE -> I18n.message("setup.unreachable")
+            step == SetupStep.CONNECT_APP -> I18n.message("setup.app_found")
+            step == SetupStep.OPEN_SETTINGS -> I18n.message("setup.no_app")
             else -> when (scope) {
                 null -> ""
                 is Scope.Bound -> I18n.message(if (scope.chosen) "scope.chosen" else "scope.bound", scope.project.name)
@@ -710,7 +716,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         }
         setupButton.isVisible = step != SetupStep.NONE
         setupButton.putClientProperty(SETUP_STEP, step)
-        scopeChange.isVisible = connected == true
+        scopeChange.isVisible = link == Link.OK
     }
 
     private fun onSetup() {
