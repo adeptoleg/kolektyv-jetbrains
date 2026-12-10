@@ -244,17 +244,6 @@ class TaskTabsTest {
     }
 
     @Test
-    fun pageFreesTheComposerOnResetAndBoundsImageMemory() {
-        val js = File("src/main/resources/kolektyv/room.js").readText()
-        val reset = js.substringAfter("case 'reset':").substringBefore("break;")
-        assertTrue(reset.contains("\$('message').disabled = false"))
-        assertTrue(reset.contains("\$('send').disabled = false"))
-        assertTrue(js.contains("MAX_IMAGES") && js.contains("IMAGE_BYTES") && js.contains("function trimImages"))
-        // the feed trim gives the image data of removed rows back
-        assertTrue(js.substringAfter("while (feed.childElementCount > MAX)").substringBefore("if (stick)").contains("trimImages()"))
-    }
-
-    @Test
     fun everyTextOfThePageExistsInTheBundles() {
         I18n.override = "uk"
         for (key in RoomModel.TEXT_KEYS) assertFalse("missing $key", I18n.message(key) == key)

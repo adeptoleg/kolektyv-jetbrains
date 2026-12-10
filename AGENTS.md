@@ -11,6 +11,8 @@ PhpStorm / IntelliJ plugin «Kolektyv» (id `dev.kolektyv.ide`): the room of the
   `com.google.gson`, Swing / JB UI), JUnit 4.13.2 for tests.
 - Kotlin, JVM 21. Package `dev.kolektyv.phpstorm` (kept; the plugin id is `dev.kolektyv.ide`). Plugin descriptor `src/main/resources/META-INF/plugin.xml`.
 - Unit tests (`src/test/kotlin`) cover pure logic only (JSON parsing, mapping, formatting) — no IDE test framework.
+- Room page script: behaviour tests in `src/test/js/room.test.js` (Node, minimal DOM, no packages); `RoomScriptTest` runs
+  them when `node` is on the PATH and is skipped otherwise.
 
 ## Collective HTTP API
 

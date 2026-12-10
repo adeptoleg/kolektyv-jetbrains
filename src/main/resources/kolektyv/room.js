@@ -131,7 +131,9 @@
   }
 
   function onImage(path, data) {
-    var list = waiting[path] || [];
+    // an answer nobody waits for (asked before a reset) changes nothing, not even the refused list
+    var list = waiting[path];
+    if (!list) return;
     delete waiting[path];
     if (!(typeof data === 'string' && data.indexOf('data:image/') === 0)) {
       refused[path] = true;
@@ -356,6 +358,9 @@
           renderCard(null);
           $('feed').replaceChildren();
           trimImages();
+          // image answers of the old connection are dropped: a path refused or asked there is asked again
+          waiting = {};
+          refused = {};
           // the request of the old connection never reports back: the composer is free again
           $('message').disabled = false;
           $('send').disabled = false;
