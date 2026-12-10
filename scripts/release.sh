@@ -128,7 +128,7 @@ code=$($CURL -sS -o "$priv/answer" -w '%{http_code}' -H @"$priv/auth" \
     --form-string xmlId="$PLUGIN_ID" -F file=@"$signed" "$UPLOAD") || code=000
 answer=$(head -c 300 "$priv/answer" 2>/dev/null | tr '\n' ' ')
 case $code in
-    200) ;;
+    2??) ;;   # the Marketplace answers 201 Created with the new version
     000 | 429 | 5??) echo "$head" > "$STATE/ambiguous"; transient "upload: HTTP $code $answer" ;;
     *) fail "upload: HTTP $code $answer" ;;
 esac
