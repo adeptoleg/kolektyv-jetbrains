@@ -40,6 +40,10 @@ head -1 "$k" | grep -q 'BEGIN PRIVATE KEY' && echo "sign: key decrypted, chain=$
 STUB
 cat > "$t/curl" <<'STUB'
 #!/bin/sh
+case "$*" in *"/updates"*)   # list of versions
+    while [ $# -gt 0 ]; do case $1 in -o) o=$2;; -H) echo "versions header: $(cat "${2#@}")" >> "$LOG";; esac; shift; done
+    echo "versions asked" >> "$LOG"; printf '%s' "${VERSIONS_ANSWER:-[]}" > "$o"; printf '%s' "${VCODE:-200}"; exit 0;;
+esac
 echo "upload: $*" >> "$LOG"
 while [ $# -gt 0 ]; do case $1 in -H) echo "header: $(cat "${2#@}")" >> "$LOG";; -o) o=$2;; -F) f=${2#file=@};; esac; shift; done
 echo "uploaded: $(cat "$f")" >> "$LOG"
@@ -106,19 +110,35 @@ done
 ok "a symlink to a file or a directory outside the build is not signed"
 
 g commit -qm transient --allow-empty
+v="0.5.$(g rev-list --count HEAD)"
 for i in 1 2; do
     CODE=503 run && no "503: exits non-zero"
     grep -q "attempt $i of 6, the next run retries" "$t/out" && ! grep -qx "$(g rev-parse HEAD)" "$t/state/failed" || no "503: attempt $i, no failed mark"
 done
-CODE=400 ANSWER="Plugin update with this version already exists" run || no "ambiguous earlier upload went through"
-grep -q "uploaded by an earlier attempt" "$t/out" && [ ! -e "$t/state/retry" ] && [ ! -e "$t/state/failed" ] || no "already uploaded counts as published"
-ok "HTTP 5xx is retried by the next runs; a version an earlier attempt uploaded counts as published"
+VERSIONS_ANSWER="[{\"id\":1,\"version\":\"$v\",\"approve\":false}]" run || no "version found after ambiguous uploads"
+grep -q "was uploaded by an earlier attempt" "$t/out" && ! grep -q "^upload" "$LOG" && grep -q "^versions header: Authorization: Bearer perm-x$" "$LOG" \
+    && [ ! -e "$t/state/retry" ] && [ ! -e "$t/state/ambiguous" ] && grep -qx "$(g rev-parse HEAD)" "$t/state/published" \
+    || no "the version listed by the Marketplace counts as published, without a new upload"
+ok "HTTP 5xx is retried by the next runs; a version an earlier attempt uploaded is found by the Marketplace list"
+
+g commit -qm unrelated-already --allow-empty
+CODE=503 run && no "503 before the unrelated answer"
+VERSIONS_ANSWER='[{"id":1,"version":"0.5.1"}]' CODE=400 ANSWER="plugin already disabled" run && no "unrelated 'already' is not success"
+grep -q "upload: HTTP 400 plugin already disabled" "$t/out" && grep -qx "$(g rev-parse HEAD)" "$t/state/failed" \
+    && ! grep -qx "$(g rev-parse HEAD)" "$t/state/published" || no "an unrelated 'already' answer is a failure"
+ok "an unrelated 'already' answer is a failure, not a publication"
+
+g commit -qm list-down --allow-empty
+CODE=503 run && no "503 before the list is down"
+VCODE=502 run && no "list of versions down: exits non-zero"
+grep -q "list of versions: HTTP 502 (attempt 2 of 6" "$t/out" && ! grep -q "^upload" "$LOG" || no "list of versions down is temporary, no blind upload"
+ok "an unanswered list of versions is temporary: no upload without it"
 
 g commit -qm limit --allow-empty
 CODE=000 KOLEKTYV_RETRIES=2 run && no "000: exits non-zero"
 CODE=000 KOLEKTYV_RETRIES=2 run && no "000 again: exits non-zero"
 grep -q "attempt 2 of 2)" "$t/out" && grep -qx "$(g rev-parse HEAD)" "$t/state/failed" || no "after the last attempt the commit is failed"
-CODE=400 ANSWER="already exists" run
+run
 grep -q "failed before" "$t/out" || no "failed after the limit is not retried"
 ok "temporary failures stop after the limit"
 

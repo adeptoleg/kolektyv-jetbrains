@@ -2,8 +2,8 @@
 # Publishes origin/main to JetBrains Marketplace when it changed. Run by the systemd timer of the maintainer's
 # machine (scripts/systemd/, README «Автоматичні випуски») from a dedicated clone that only follows origin/main —
 # code a human merged. One version per commit: 0.5.<commit count>; a commit is published once. A temporary failure
-# (network, HTTP 000 / 429 / 5xx) is retried by the next runs of the timer (hourly), at most $RETRIES times; any
-# other failure is final for the commit (a new commit or removing $STATE/failed retries it).
+# (network, HTTP 000 / 429 / 5xx) is retried by the next runs of the timer (hourly), at most $RETRIES times; after an
+# upload without an answer the next run first looks for the version on the Marketplace. Any other failure is final for the commit (a new commit or removing $STATE/failed retries it).
 #
 # Secrets never meet the build. 1) Build and tests run in a bwrap sandbox over a fresh `git archive` of the commit
 # with a fresh Gradle home and the IDE read-only — no .git, no $HOME, no secrets file, no environment; the archive
@@ -16,6 +16,8 @@ STATE=${KOLEKTYV_PLUGIN_STATE:-$HOME/.local/state/kolektyv-plugin-release}
 LOCAL_IDE=${KOLEKTYV_LOCAL_IDE:-$HOME/.local/share/JetBrains/Toolbox/apps/phpstorm}
 PLUGIN_ID=dev.kolektyv.ide
 UPLOAD=${KOLEKTYV_UPLOAD_URL:-https://plugins.jetbrains.com/plugin/uploadPlugin}
+# versions of the plugin (Marketplace id 37211); with the token the list includes versions not approved yet
+VERSIONS=${KOLEKTYV_VERSIONS_URL:-https://plugins.jetbrains.com/api/plugins/37211/updates?page=1&size=100}
 SIGNER_URL=https://repo1.maven.org/maven2/org/jetbrains/marketplace-zip-signer/0.1.45/marketplace-zip-signer-0.1.45-cli.jar
 SIGNER_SHA=fc48b8a4165907e8164fc2a1256ed0d0fe6f7b25acb33ac48660ab13e7f64bb8
 SIGN=${KOLEKTYV_SIGN:-}   # tests: a stub instead of `java -jar <signer> sign`
@@ -100,20 +102,27 @@ if [ -n "${jar:-}" ]; then   # verify exits 0 either way: its output is the verd
     bad=$(java -jar "$jar" verify -in "$signed" -cert "$priv/chain.pem" 2>&1) && [ -z "$bad" ] || fail "signature check: $bad"
 fi
 printf 'Authorization: Bearer %s\n' "$(v JETBRAINS_MARKETPLACE_TOKEN)" > "$priv/auth"
+# An earlier upload of this commit ended without an answer (timeout, 429, 5xx) and may have gone through: ask the
+# Marketplace for this exact version before uploading again.
+if [ "$(cat "$STATE/ambiguous" 2>/dev/null)" = "$head" ]; then
+    vcode=$($CURL -sS -o "$priv/versions" -w '%{http_code}' -H @"$priv/auth" "$VERSIONS") || vcode=000
+    [ "$vcode" = 200 ] || transient "list of versions: HTTP $vcode"
+    if grep -qF "\"version\":\"$version\"" "$priv/versions"; then
+        echo "$head" > "$STATE/published"
+        rm -f "$STATE/failed" "$STATE/retry" "$STATE/ambiguous"
+        echo "release: $version ($head) was uploaded by an earlier attempt"
+        exit 0
+    fi
+fi
 code=$($CURL -sS -o "$priv/answer" -w '%{http_code}' -H @"$priv/auth" \
     --form-string xmlId="$PLUGIN_ID" -F file=@"$signed" "$UPLOAD") || code=000
 answer=$(head -c 300 "$priv/answer" 2>/dev/null | tr '\n' ' ')
 case $code in
     200) ;;
-    000 | 429 | 5??) transient "upload: HTTP $code $answer" ;;
-    *)  # after an ambiguous attempt (timeout, 5xx) the upload may have gone through: Marketplace refuses the version
-        if awk -v h="$head" '$1 == h { f = 1 } END { exit !f }' "$STATE/retry" 2>/dev/null && echo "$answer" | grep -qi "already"; then
-            echo "release: $version was uploaded by an earlier attempt"
-        else
-            fail "upload: HTTP $code $answer"
-        fi ;;
+    000 | 429 | 5??) echo "$head" > "$STATE/ambiguous"; transient "upload: HTTP $code $answer" ;;
+    *) fail "upload: HTTP $code $answer" ;;
 esac
 
 echo "$head" > "$STATE/published"
-rm -f "$STATE/failed" "$STATE/retry"
+rm -f "$STATE/failed" "$STATE/retry" "$STATE/ambiguous"
 echo "release: published $version ($head)"
