@@ -107,7 +107,17 @@ printf 'Authorization: Bearer %s\n' "$(v JETBRAINS_MARKETPLACE_TOKEN)" > "$priv/
 if [ "$(cat "$STATE/ambiguous" 2>/dev/null)" = "$head" ]; then
     vcode=$($CURL -sS -o "$priv/versions" -w '%{http_code}' -H @"$priv/auth" "$VERSIONS") || vcode=000
     [ "$vcode" = 200 ] || transient "list of versions: HTTP $vcode"
-    if grep -qF "\"version\":\"$version\"" "$priv/versions"; then
+    # 0 — listed, 1 — not listed, 2 — not a list of versions (temporary: no blind upload)
+    listed=0
+    python3 -I -c 'import json, sys
+try:
+    items = json.load(open(sys.argv[2]))
+    assert isinstance(items, list)
+except Exception:
+    sys.exit(2)
+sys.exit(0 if any(isinstance(u, dict) and u.get("version") == sys.argv[1] for u in items) else 1)' "$version" "$priv/versions" || listed=$?
+    [ "$listed" = 2 ] && transient "list of versions: not JSON"
+    if [ "$listed" = 0 ]; then
         echo "$head" > "$STATE/published"
         rm -f "$STATE/failed" "$STATE/retry" "$STATE/ambiguous"
         echo "release: $version ($head) was uploaded by an earlier attempt"

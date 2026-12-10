@@ -115,7 +115,7 @@ for i in 1 2; do
     CODE=503 run && no "503: exits non-zero"
     grep -q "attempt $i of 6, the next run retries" "$t/out" && ! grep -qx "$(g rev-parse HEAD)" "$t/state/failed" || no "503: attempt $i, no failed mark"
 done
-VERSIONS_ANSWER="[{\"id\":1,\"version\":\"$v\",\"approve\":false}]" run || no "version found after ambiguous uploads"
+VERSIONS_ANSWER="[ {\"id\": 1, \"version\" : \"$v\", \"approve\": false} ]" run || no "version found after ambiguous uploads"
 grep -q "was uploaded by an earlier attempt" "$t/out" && ! grep -q "^upload" "$LOG" && grep -q "^versions header: Authorization: Bearer perm-x$" "$LOG" \
     && [ ! -e "$t/state/retry" ] && [ ! -e "$t/state/ambiguous" ] && grep -qx "$(g rev-parse HEAD)" "$t/state/published" \
     || no "the version listed by the Marketplace counts as published, without a new upload"
@@ -132,7 +132,9 @@ g commit -qm list-down --allow-empty
 CODE=503 run && no "503 before the list is down"
 VCODE=502 run && no "list of versions down: exits non-zero"
 grep -q "list of versions: HTTP 502 (attempt 2 of 6" "$t/out" && ! grep -q "^upload" "$LOG" || no "list of versions down is temporary, no blind upload"
-ok "an unanswered list of versions is temporary: no upload without it"
+VERSIONS_ANSWER="<html>maintenance</html>" run && no "list of versions not JSON: exits non-zero"
+grep -q "list of versions: not JSON (attempt 3 of 6" "$t/out" && ! grep -q "^upload" "$LOG" || no "a list that is not JSON is temporary, no blind upload"
+ok "an unanswered or broken list of versions is temporary: no upload without it"
 
 g commit -qm limit --allow-empty
 CODE=000 KOLEKTYV_RETRIES=2 run && no "000: exits non-zero"
