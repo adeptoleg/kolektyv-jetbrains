@@ -8,13 +8,17 @@ import java.time.format.DateTimeParseException
 sealed class Alert(val taskId: String) {
     abstract val title: String
     abstract val text: String
+    /** The title of the task (the name of its tab). */
+    abstract val taskTitle: String
 
     class NewQuestion(val task: TaskCard, val question: Question) : Alert(task.id) {
+        override val taskTitle get() = task.title
         override val title get() = I18n.message("alert.question")
         override val text get() = task.title + ": " + question.body
     }
 
     class StatusChanged(val task: TaskCard) : Alert(task.id) {
+        override val taskTitle get() = task.title
         override val title get() = when (task.status) {
             TaskStatuses.PLAN_REVIEW -> I18n.message("alert.plan_review")
             TaskStatuses.DONE -> I18n.message("alert.done")
@@ -25,6 +29,7 @@ sealed class Alert(val taskId: String) {
     }
 
     class NodeBlocked(val task: TaskCard, val node: NodeInfo) : Alert(task.id) {
+        override val taskTitle get() = task.title
         override val title get() = I18n.message("alert.blocked")
         override val text get() = task.title + ": " + node.title
     }

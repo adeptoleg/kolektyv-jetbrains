@@ -82,13 +82,24 @@ class CollectiveApi(
     fun listTasks(status: String?): List<TaskSummary> =
         CollectiveJson.parseTaskList(get("/api/v1/tasks", mapOf("status" to status)))
 
-    /** Page [page] (from 1) of `GET /api/v1/tasks?status=<status>`. */
-    fun listTasksPage(status: String?, page: Int): TaskPage =
-        CollectiveJson.parseTaskPage(get("/api/v1/tasks", mapOf("status" to status, "page" to page.toString())))
+    /** Page [page] (from 1) of `GET /api/v1/tasks?status=<status>&project=<slug>`; a null [project] — every project. */
+    fun listTasksPage(status: String?, page: Int, project: String? = null): TaskPage = CollectiveJson.parseTaskPage(
+        get("/api/v1/tasks", mapOf("status" to status, "page" to page.toString(), "project" to project)),
+    )
 
-    /** Every page of `GET /api/v1/tasks?status=<status>`; [beforeEach] runs before each request. */
-    fun listAllTasks(status: String?, beforeEach: () -> Unit = {}): List<TaskSummary> =
-        TaskPages.all(beforeEach) { listTasksPage(status, it) }
+    /** Every page of `GET /api/v1/tasks?status=<status>&project=<slug>`; [beforeEach] runs before each request. */
+    fun listAllTasks(status: String?, beforeEach: () -> Unit = {}, project: String? = null): List<TaskSummary> =
+        TaskPages.all(beforeEach) { listTasksPage(status, it, project) }
+
+    /** `GET /api/v1/projects`: the projects the token may see. */
+    fun projects(): List<KolektyvProject> = ProjectJson.parse(get("/api/v1/projects"))
+
+    /** `POST /api/v1/projects`: a new project of the folder [repoPath]; the server checks the folder. */
+    fun createProject(name: String, repoPath: String): KolektyvProject {
+        val body = post("/api/v1/projects", mapOf("name" to name, "repo_path" to repoPath), CREATED)
+        return ProjectJson.parse("[" + (com.google.gson.JsonParser.parseString(body).asJsonObject.objOrNull("data") ?: "{}") + "]")
+            .firstOrNull() ?: throw CollectiveApiException(201, "bad_response", I18n.message("error.unexpected"))
+    }
 
     fun task(id: String): TaskCard = CollectiveJson.parseTaskCard(get("/api/v1/tasks/${seg(id)}"))
 

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- The room page loads nothing: its own inline style and script, images only as data: URIs from the plugin. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'nonce-%NONCE%'; style-src 'nonce-%NONCE%'; img-src data:; base-uri 'none'; form-action 'none'">
+<style nonce="%NONCE%">/*ROOM_CSS*/</style>
+</head>
+<body>
+<div id="app">
+  <header id="head">
+    <div id="title-row"><h1 id="title"></h1><span id="status-chip"></span></div>
+    <div id="spend"></div>
+    <div id="decisions" class="buttons"></div>
+  </header>
+  <main id="main">
+    <section id="charts"></section>
+    <section id="nodes"></section>
+    <section id="questions"></section>
+    <section id="feed-wrap">
+      <h2 id="feed-title"></h2>
+      <div id="feed"></div>
+      <button id="newer" type="button" hidden></button>
+    </section>
+  </main>
+  <footer id="foot">
+    <div id="lines"><span id="status-line"></span><span id="action-line"></span></div>
+    <div id="composer">
+      <textarea id="message" rows="2"></textarea>
+      <button id="send" type="button"></button>
+    </div>
+  </footer>
+</div>
+<script nonce="%NONCE%">/*ROOM_JS*/</script>
+</body>
+</html>

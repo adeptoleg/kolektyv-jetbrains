@@ -25,3 +25,7 @@ PhpStorm / IntelliJ plugin «Kolektyv» (id `dev.kolektyv.ide`): the room of the
 - User-facing text — only through `I18n.message(key)` with keys in `src/main/resources/messages/KolektyvBundle*.properties` (English base + 31 languages, same keys and placeholders — `I18nTest`); Ukrainian is the source of meaning. Code, identifiers, comments — English.
 - The token is a secret: store it in `PasswordSafe`, never in settings XML, logs or notifications.
 - Network calls never on the EDT: background thread / coroutine, UI updates via `invokeLater`.
+- Task tab page (`src/main/resources/kolektyv/room.*`, JCEF): server text only through `textContent` / text nodes —
+  never `innerHTML` or similar, no network, no new script sources (CSP: nonce only); a new page request is a new case
+  in `RoomRequests` with its field checks. JCEF classes only in `TaskRoomEditor.kt` (loaded through the optional
+  `kolektyv-jcef.xml`).

@@ -1,5 +1,6 @@
 package dev.kolektyv.phpstorm
 
+import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
@@ -102,7 +103,7 @@ object PagedRead {
 }
 
 /** Last task list of a connection generation; the panel shows it at once when it becomes visible. */
-class TaskListSnapshot(val gen: Long, val url: String, val entries: List<TaskSummary>) {
+class TaskListSnapshot(val gen: Long, val url: String, val entries: List<TaskSummary>, val scope: Scope? = null) {
     /**
      * The snapshot with the title and the status of the accepted [card] of connection [cardGen]: a card is newer than
      * the task list, so a reopened window shows the card data. Returns this snapshot when nothing changes.
@@ -111,7 +112,7 @@ class TaskListSnapshot(val gen: Long, val url: String, val entries: List<TaskSum
         if (cardGen != gen) return this
         val entry = entries.firstOrNull { it.id == card.id } ?: return this
         if (entry.title == card.title && entry.status == card.status) return this
-        return TaskListSnapshot(gen, url, PickerOverrides.patch(entries, card.id, card.title, card.status))
+        return TaskListSnapshot(gen, url, PickerOverrides.patch(entries, card.id, card.title, card.status), scope)
     }
 }
 
@@ -212,23 +213,34 @@ class CollectivePoller(private val project: Project) : Disposable {
      */
     fun loadTaskList(api: CollectiveApi, c: Connection, owner: Long, check: () -> Unit): List<TaskSummary> {
         check()
-        awaitStatusGate(c.gen, owner, check)
-        val status = api.status()
+        // The tasks of this IDE project only ([ProjectScopes]): the active tasks by their project, the done ones by
+        // the query. A folder that is no Collective project shows no task until the user chooses.
+        val scope = ProjectScopes.getInstance(project).resolve(api, c)
         check()
-        // Every page of the done tasks: a tracked task that finished can be on a later page. When a later page fails,
-        // the balloons still get the done tasks of the pages read before (then the failure goes on as before).
-        val done = PagedRead.all(check, { api.listTasksPage(TaskStatuses.DONE, it) }) { partial ->
-            deliverPartialList(c, owner, check, partial)
+        val active: List<TaskSummary>
+        val done: List<TaskSummary>
+        if (scope == Scope.Unbound) {
+            active = emptyList()
+            done = emptyList()
+        } else {
+            awaitStatusGate(c.gen, owner, check)
+            active = api.status().activeTasks.filter { scope.admits(it.project) }
+            check()
+            // Every page of the done tasks: a tracked task that finished can be on a later page. When a later page
+            // fails, the balloons still get the done tasks of the pages read before (then the failure goes on).
+            done = PagedRead.all(check, { api.listTasksPage(TaskStatuses.DONE, it, scope.query) }) { partial ->
+                deliverPartialList(c, owner, check, partial)
+            }
         }
-        val entries = TaskPicker.entries(status.activeTasks, done)
+        val entries = TaskPicker.entries(active, done)
         // The statuses and the balloons get the whole response, not the trimmed picker entries.
-        val all = TaskPicker.all(status.activeTasks, done)
+        val all = TaskPicker.all(active, done)
         val alerts = synchronized(this) {
             if (!owns(owner)) throw PollStopped()
             if (!sync(c.gen)) return entries
             statuses.clear()
             all.forEach { statuses[it.id] = it.status }
-            lastTaskList = TaskListSnapshot(c.gen, c.url, entries)
+            lastTaskList = TaskListSnapshot(c.gen, c.url, entries, scope)
             balloons.taskList(c.gen, all)
         }
         notifyAlerts(c.gen, alerts)
@@ -264,8 +276,10 @@ class CollectivePoller(private val project: Project) : Disposable {
      * Each status list is read to its last page, so a task of a later page is in the roster too.
      */
     fun loadRoster(api: CollectiveApi, c: Connection, owner: Long, check: () -> Unit) {
+        val scope = ProjectScopes.getInstance(project).resolve(api, c)
+        if (scope == Scope.Unbound) return
         val roster = ROSTER_STATUSES.flatMap { status ->
-            api.listAllTasks(status, check).filter { it.status in TaskStatuses.ACTIVE }
+            api.listAllTasks(status, check, scope.query).filter { it.status in TaskStatuses.ACTIVE }
         }
         synchronized(this) {
             if (!owns(owner)) throw PollStopped()
@@ -365,9 +379,14 @@ class CollectivePoller(private val project: Project) : Disposable {
         ApplicationManager.getApplication().invokeLater {
             if (disposed || project.isDisposed || !CollectiveConnection.generations.isCurrent(gen)) return@invokeLater
             alerts.forEach { alert ->
-                NotificationGroupManager.getInstance().getNotificationGroup(CollectivePanel.NOTIFICATION_GROUP)
+                val n = NotificationGroupManager.getInstance().getNotificationGroup(CollectivePanel.NOTIFICATION_GROUP)
                     .createNotification(PathLinks.escape(alert.title), PathLinks.escape(alert.text), NotificationType.INFORMATION)
-                    .notify(project)
+                if (TaskTabs.available()) {
+                    n.addAction(NotificationAction.createSimpleExpiring(I18n.message("tab.open")) {
+                        TaskTabs.open(project, alert.taskId, alert.taskTitle)
+                    })
+                }
+                n.notify(project)
             }
         }
     }

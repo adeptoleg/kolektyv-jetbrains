@@ -12,7 +12,8 @@ repository and checks it itself. Decisions stay with you. This plugin brings the
   <li>open questions of the roles — answer them without leaving the editor;</li>
   <li>approve or reject the plan, pause or resume a task, decide on a blocked step;</li>
   <li>file paths in the feed open the file at the line;</li>
-  <li>notifications when a question, a plan or a blocked step waits for you.</li>
+  <li>notifications when a question, a plan or a blocked step waits for you;</li>
+  <li>each task in its own editor tab, with charts and project images; only the tasks of the open project.</li>
 </ul>
 <p>The plugin needs Kolektyv running on your machine (the Kolektyv desktop app — one click «Connect») or a Kolektyv
 server of your own (URL and API token in <i>Settings → Tools → Kolektyv</i>). It talks only to that address; it sends
@@ -22,12 +23,20 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
-  <li>Interface in 32 languages, language choice in the settings.</li>
-  <li>New plugin id for the JetBrains Marketplace: remove an older version installed from disk before installing this one.</li>
+  <li>Each task opens in its own editor tab, next to your files: split it beside the code, pin it, reopen it after a
+      restart. The tab shows the room of the task with charts, project images in the feed and a full-width message field.</li>
+  <li>Only the tasks of the open project: the plugin matches the project folder (also a git worktree) to a Kolektyv
+      project; choose another project, all projects, or add the folder as a new project.</li>
+  <li>«Open» in the notifications and the action «Kolektyv: Open Task…».</li>
 </ul>
 ]]></change-notes>
     <depends>com.intellij.modules.platform</depends>
+    <!-- The task tabs show the room in the IDE browser; without it the plugin works as before (tool window only). -->
+    <depends optional="true" config-file="kolektyv-jcef.xml">com.intellij.modules.jcef</depends>
     <extensions defaultExtensionNs="com.intellij">
+        <virtualFileSystem key="kolektyv" implementationClass="dev.kolektyv.phpstorm.TaskFileSystem"/>
+        <fileType name="KolektyvTask" implementationClass="dev.kolektyv.phpstorm.TaskFileType" fieldName="INSTANCE"/>
+        <editorTabTitleProvider implementation="dev.kolektyv.phpstorm.TaskTabTitleProvider"/>
         <toolWindow id="Kolektyv" anchor="right" factoryClass="dev.kolektyv.phpstorm.CollectiveToolWindowFactory"/>
         <applicationService serviceImplementation="dev.kolektyv.phpstorm.CollectiveSettings"/>
         <applicationConfigurable parentId="tools" id="dev.kolektyv.phpstorm.settings"
@@ -35,6 +44,9 @@ automatic from the system language or chosen in the settings.</p>
         <notificationGroup id="Kolektyv" displayType="BALLOON"/>
         <postStartupActivity implementation="dev.kolektyv.phpstorm.AppDetectActivity"/>
     </extensions>
+    <actions>
+        <action id="Kolektyv.OpenTask" class="dev.kolektyv.phpstorm.OpenTaskAction"/>
+    </actions>
     <projectListeners>
         <!-- CollectivePoller is a light service (@Service): it needs no registration. -->
         <listener class="dev.kolektyv.phpstorm.CollectiveWindowListener"

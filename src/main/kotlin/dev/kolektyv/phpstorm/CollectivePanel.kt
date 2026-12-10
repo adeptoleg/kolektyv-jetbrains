@@ -2,11 +2,9 @@ package dev.kolektyv.phpstorm
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.Messages
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.ui.JBColor
 import com.intellij.ui.JBSplitter
 import com.intellij.ui.components.JBLabel
@@ -22,7 +20,6 @@ import java.awt.Component
 import java.awt.FlowLayout
 import java.awt.KeyboardFocusManager
 import java.awt.Point
-import java.nio.file.Path
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledFuture
@@ -121,6 +118,10 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     /** Card summaries accepted after the last task list snapshot; a reopened window applies them. */
     private val pickerOverrides = PickerOverrides()
     private val statusLine = JBLabel()
+    /** The Collective project of this IDE project ([ProjectScopes]) and the button to change it. */
+    private val scopeLabel = JBLabel()
+    private val scopeChange = JButton(I18n.message("scope.change"))
+    private val openTab = JButton(I18n.message("tab.open"))
     private val header = JBLabel()
     private val decisionsPanel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0))
     private val nodesPanel = JPanel(VerticalLayout(JBUI.scale(2)))
@@ -166,11 +167,25 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             add(statusLine)
             add(actionRow)
         }
+        openTab.toolTipText = I18n.message("tab.open_hint")
+        openTab.isVisible = TaskTabs.available()
+        openTab.addActionListener { (picker.selectedItem as? TaskSummary)?.let { TaskTabs.open(project, it.id, it.title) } }
+        val buttons = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(4), 0)).apply {
+            add(openTab)
+            add(refresh)
+        }
+        scopeChange.addActionListener { ScopeChooser.show(project, scopeChange) }
+        val scopeRow = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
+            add(scopeLabel, BorderLayout.CENTER)
+            add(scopeChange, BorderLayout.EAST)
+        }
         val top = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
+            add(scopeRow, BorderLayout.NORTH)
             add(picker, BorderLayout.CENTER)
-            add(refresh, BorderLayout.EAST)
+            add(buttons, BorderLayout.EAST)
             add(lines, BorderLayout.SOUTH)
         }
+        renderScope()
 
         val info = JPanel(VerticalLayout(JBUI.scale(6))).apply {
             border = JBUI.Borders.empty(4)
@@ -396,7 +411,10 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 try {
                     awaitStatusBudget(gen, c)
                     val entries = poller.loadTaskList(api, c, gen, check)
-                    uiLive(gen, c) { setPickerEntries(entries) }
+                    uiLive(gen, c) {
+                        setPickerEntries(entries)
+                        renderScope()
+                    }
                 } catch (e: PollStopped) {
                     throw e
                 } catch (e: CredentialReadFailed) {
@@ -595,6 +613,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         selectedStatus = null
         feedStatus = null
         renderStatus()
+        renderScope()
     }
 
     /** EDT, visible and current connection only: shows the events kept for the selection [selGen] while hidden. */
@@ -635,6 +654,19 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private fun renderStatus() {
         val text = listOfNotNull(cardsStatus, selectedStatus, feedStatus).joinToString(" · ")
         if (statusLine.text != text) statusLine.text = text
+    }
+
+    /** EDT: the scope line of the connection the UI shows; empty until the first task list of that connection. */
+    private fun renderScope() {
+        val text = when (val scope = ProjectScopes.getInstance(project).current(uiConn)) {
+            null -> ""
+            is Scope.Bound -> I18n.message(if (scope.chosen) "scope.chosen" else "scope.bound", scope.project.name)
+            Scope.All -> I18n.message("scope.all")
+            Scope.Unbound -> I18n.message("scope.unbound")
+        }
+        scopeLabel.text = text
+        scopeLabel.foreground = if (ProjectScopes.getInstance(project).current(uiConn) == Scope.Unbound) JBColor.RED
+        else UIUtil.getContextHelpForeground()
     }
 
     private fun renderAction() {
@@ -881,22 +913,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
 
     /** Opens a project-relative path at [line]; does nothing visible except a status text when the file is absent. */
     private fun openFile(relative: String, line: Int?) {
-        val base = project.basePath?.let { Path.of(it).normalize() } ?: return
-        val target = base.resolve(relative).normalize()
-        val file = if (target.startsWith(base)) LocalFileSystem.getInstance().findFileByNioFile(target) else null
-        if (file == null || file.isDirectory) {
-            statusLine.text = I18n.message("panel.no_file", relative)
-            return
-        }
-        OpenFileDescriptor(project, file, maxOf(0, (line ?: 1) - 1), 0).navigate(true)
+        if (!ProjectFiles.open(project, relative, line)) statusLine.text = I18n.message("panel.no_file", relative)
     }
 
     /** For [PathLinks.find]: true when [relative] is an existing file of the project (root-level file links). */
-    private fun projectFileExists(relative: String): Boolean {
-        val base = project.basePath?.let { Path.of(it).normalize() } ?: return false
-        val target = base.resolve(relative).normalize()
-        return target.startsWith(base) && target.toFile().isFile
-    }
+    private fun projectFileExists(relative: String): Boolean = ProjectFiles.exists(project, relative)
 
     // ---- actions ----
 

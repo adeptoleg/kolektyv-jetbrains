@@ -1,0 +1,7 @@
+<idea-plugin>
+    <!-- Loaded only with the bundled «Web Browser (JCEF)» plugin: the room of a task in an editor tab. -->
+    <extensions defaultExtensionNs="com.intellij">
+        <fileEditorProvider implementation="dev.kolektyv.phpstorm.TaskRoomProvider"/>
+        <applicationService serviceImplementation="dev.kolektyv.phpstorm.TaskRoomMarker"/>
+    </extensions>
+</idea-plugin>
