@@ -1,0 +1,10 @@
+[Unit]
+Description=Kolektyv plugin: check main for a new release every hour
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

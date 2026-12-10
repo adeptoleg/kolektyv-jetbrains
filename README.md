@@ -94,6 +94,39 @@ php artisan collective:token <email>
   `KOLEKTYV_PLUGIN_KEY_PASSWORD` (`signPlugin`), `JETBRAINS_MARKETPLACE_TOKEN` (`publishPlugin`).
 - Кожне оновлення JetBrains переглядає вручну (строк не гарантовано); IDE людей оновлює плагін сама після схвалення.
 
+### Автоматичні випуски
+
+Злиття в `main` → нова версія на Marketplace без людини. На машині автора systemd-таймер
+(`scripts/systemd/kolektyv-plugin-release.{service,timer}`, раз на годину) оновлює окремий клон до `origin/main` і
+запускає `scripts/release.sh`:
+
+1. Версія — `0.5.<кількість комітів>`; кожен коміт публікується один раз (`~/.local/state/kolektyv-plugin-release/published`).
+2. `buildPlugin test` — у пісочниці `bwrap` над свіжим `git archive` коміту (без `.git`: збірка не змінить того, що
+   таймер потім виконає поза пісочницею) і зі свіжою текою Gradle на кожен прогін (кеш попередньої збірки не
+   потрапить у підписаний архів); Gradle закріплено `distributionSha256Sum`. Видно ще лише IDE (лише читання); ні
+   домашньої теки, ні файлу секретів, середовище порожнє.
+3. Підпис і завантаження — без Gradle: закріплений за sha256 Marketplace ZIP Signer (з Maven Central) підписує архів
+   і перевіряє підпис, `curl` завантажує. Секрети — з файлу `KOLEKTYV_SECRETS` (`KOLEKTYV_PLUGIN_*_B64`,
+   `JETBRAINS_MARKETPLACE_TOKEN`) у приватну теку `$XDG_RUNTIME_DIR` (пароль ключа — через stdin, токен — файлом
+   заголовка), не в argv і не в середовище збірки.
+   Архів виходить зі збірки через другу пісочницю, що бачить лише теку збірки: symlink на файл поза нею не підпишеться.
+4. Тимчасовий збій (мережа, HTTP 000 / 429 / 5xx) — наступні запуски таймера пробують ще, до 6 разів
+   (`…/retry`). Після завантаження без відповіді (`…/ambiguous`) наступний запуск спершу шукає саме цю версію в
+   списку версій плагіна на Marketplace (з токеном — і ще не схвалені): є — опубліковано, без нового завантаження;
+   список не відповів — теж тимчасовий збій, наосліп не завантажуємо. Інший збій — коміт позначається (`…/failed`) і вдруге не пробується; наступний коміт
+   або видалення файлу — нова спроба.
+   Журнал — `journalctl --user -u kolektyv-plugin-release`.
+
+Встановлення:
+
+```sh
+git clone https://github.com/adeptoleg/kolektyv-jetbrains.git ~/.local/share/kolektyv-plugin-release/repo
+cp scripts/systemd/kolektyv-plugin-release.* ~/.config/systemd/user/ && systemctl --user daemon-reload
+systemctl --user enable --now kolektyv-plugin-release.timer
+```
+
+Сценарії скрипта (заглушка Gradle) — `sh scripts/test-release.sh`.
+
 ## Встановлення з диска
 
 1. **Settings → Plugins** → значок шестерні → **Install Plugin from Disk…**
