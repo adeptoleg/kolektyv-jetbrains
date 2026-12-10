@@ -232,10 +232,13 @@ object Setup {
         Link.UNKNOWN -> SetupStep.NONE
     }
 
-    /** The link after a failed task list: 401/403 — the token was refused; 0 — no answer; else the server is there. */
-    fun afterFailure(status: Int): Link = when (status) {
+    /**
+     * The link after a failed task list: 401/403 — the token was refused; 0 — no answer; any other error (5xx…) says
+     * nothing about the token, so the link stays [previous] (only a list the server answered makes it [Link.OK]).
+     */
+    fun afterFailure(status: Int, previous: Link): Link = when (status) {
         401, 403 -> Link.REJECTED
         0 -> Link.UNREACHABLE
-        else -> Link.OK
+        else -> previous
     }
 }

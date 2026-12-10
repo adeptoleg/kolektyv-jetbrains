@@ -435,9 +435,10 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 } catch (e: CollectiveApiException) {
                     failures += I18n.message("error.prefix", e.message)
                     // a refused token or no answer: the setup line offers the way to fix it again
-                    val next = Setup.afterFailure(e.status)
-                    val found = next == Link.REJECTED && appRunsHere()
-                    uiLive(gen, c) { setLink(next, found) }
+                    val status = e.status
+                    val refused = status == 401 || status == 403
+                    val found = refused && appRunsHere()
+                    uiLive(gen, c) { setLink(Setup.afterFailure(status, link), if (refused) found else appFound) }
                 } catch (e: RuntimeException) {
                     failures += I18n.message("error.prefix", I18n.message("error.unexpected_with", e.javaClass.simpleName))
                 }

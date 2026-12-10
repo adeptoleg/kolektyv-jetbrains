@@ -144,13 +144,16 @@ class TaskTabsTest {
     fun aTokenTheServerRefusesIsNoConnection() {
         // review of PR #6: a token alone is not a connection — a refused one or no answer keeps the way to fix it
         val bound = Scope.Bound(p("a", "/w/a"), chosen = false)
-        assertEquals(Link.REJECTED, Setup.afterFailure(401))
-        assertEquals(Link.REJECTED, Setup.afterFailure(403))
-        assertEquals(Link.UNREACHABLE, Setup.afterFailure(0))
-        assertEquals(Link.OK, Setup.afterFailure(500))   // the server is there, the error is in the status line
-        assertEquals(SetupStep.OPEN_SETTINGS, Setup.step(Setup.afterFailure(401), appFound = false, scope = bound))
-        assertEquals(SetupStep.CONNECT_APP, Setup.step(Setup.afterFailure(401), appFound = true, scope = bound))
-        assertEquals(SetupStep.OPEN_SETTINGS, Setup.step(Setup.afterFailure(0), appFound = true, scope = bound))
+        assertEquals(Link.REJECTED, Setup.afterFailure(401, Link.OK))
+        assertEquals(Link.REJECTED, Setup.afterFailure(403, Link.UNKNOWN))
+        assertEquals(Link.UNREACHABLE, Setup.afterFailure(0, Link.OK))
+        // 5xx says nothing about the token: the link stays as it was, never OK before a list (review of PR #6)
+        assertEquals(Link.UNKNOWN, Setup.afterFailure(500, Link.UNKNOWN))
+        assertEquals(Link.OK, Setup.afterFailure(503, Link.OK))
+        assertEquals(Link.REJECTED, Setup.afterFailure(500, Link.REJECTED))
+        assertEquals(SetupStep.OPEN_SETTINGS, Setup.step(Setup.afterFailure(401, Link.OK), appFound = false, scope = bound))
+        assertEquals(SetupStep.CONNECT_APP, Setup.step(Setup.afterFailure(401, Link.OK), appFound = true, scope = bound))
+        assertEquals(SetupStep.OPEN_SETTINGS, Setup.step(Setup.afterFailure(0, Link.OK), appFound = true, scope = bound))
         // fixed: the next task list the server answers hides the button
         assertEquals(SetupStep.NONE, Setup.step(Link.OK, appFound = true, scope = bound))
     }
