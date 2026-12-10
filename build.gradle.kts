@@ -7,7 +7,13 @@ group = "dev.kolektyv"
 // Release builds pass -PpluginVersion=0.5.<n> (one number per build, never reused: the Marketplace refuses a version twice).
 version = providers.gradleProperty("pluginVersion").getOrElse("0.5.0")
 
-kotlin { jvmToolchain(21) }
+kotlin {
+    jvmToolchain(21)
+    // No compatibility bridges for the platform's Kotlin interfaces: with them every default method of
+    // ToolWindowFactory (isApplicable, manage, getAnchor…) shows up as a deprecated / experimental API usage of the
+    // plugin in the Marketplace verifier.
+    compilerOptions { jvmDefault.set(org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.NO_COMPATIBILITY) }
+}
 
 repositories {
     mavenCentral()

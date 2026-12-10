@@ -34,9 +34,12 @@ class CollectiveConfigurable : Configurable {
     private val tokenState = JBLabel()
     private val testResult = JBLabel()
     private val languageBox = ComboBox((listOf(I18n.AUTO) + I18n.LANGUAGES.map { it.first }).toTypedArray()).apply {
-        renderer = SimpleListCellRenderer.create("") { code ->
-            if (code == I18n.AUTO) I18n.message("settings.language_auto", I18n.LANGUAGES.first { it.first == I18n.systemLanguage() }.second)
-            else I18n.LANGUAGES.first { it.first == code }.second
+        renderer = SimpleListCellRenderer.create { label, code, _ ->
+            label.text = when (code) {
+                null -> ""
+                I18n.AUTO -> I18n.message("settings.language_auto", I18n.LANGUAGES.first { it.first == I18n.systemLanguage() }.second)
+                else -> I18n.LANGUAGES.first { it.first == code }.second
+            }
         }
     }
     private var clearToken = false
