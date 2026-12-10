@@ -150,7 +150,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private var shownView: CardView? = null
 
     init {
-        picker.renderer = SimpleListCellRenderer.create(I18n.message("panel.no_tasks")) { it.label }
+        picker.renderer = SimpleListCellRenderer.create { label, item, _ -> label.text = item?.label ?: I18n.message("panel.no_tasks") }
         picker.addActionListener { if (!updatingPicker) onSelectionChanged() }
         val refresh = JButton(I18n.message("panel.refresh")).apply { addActionListener { pollNow() } }
         val dismiss = JButton(I18n.message("panel.dismiss")).apply {
