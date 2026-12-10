@@ -19,7 +19,6 @@ SIGNER_SHA=fc48b8a4165907e8164fc2a1256ed0d0fe6f7b25acb33ac48660ab13e7f64bb8
 SIGN=${KOLEKTYV_SIGN:-}   # tests: a stub instead of `java -jar <signer> sign`
 CURL=${KOLEKTYV_CURL:-curl}   # tests: a stub upload
 cd "$(dirname "$0")/.."
-repo=$(pwd)
 head=$(git rev-parse HEAD)
 mkdir -p "$STATE"
 [ "$(cat "$STATE/published" 2>/dev/null)" = "$head" ] && exit 0
@@ -35,18 +34,24 @@ fail() {
 }
 [ -r "$SECRETS" ] || fail "no secrets file"
 
-# 1. Build and tests in the sandbox: network for dependencies, nothing of $HOME but the clone and the Gradle home.
-mkdir -p "$STATE/gradle"
+# 1. Build and tests in the sandbox: network for dependencies; it sees a fresh export of the commit (no .git, nothing
+#    the next unsandboxed run executes), a fresh Gradle home (no cache poisoned by an earlier build) and the IDE
+#    read-only — not $HOME, not the secrets file, no environment. Gradle itself is pinned by distributionSha256Sum.
+run="$STATE/run"
+priv=
+trap 'rm -rf ${priv:+"$priv"}' EXIT   # the build directory stays until the next run (logs); it is wiped before each build
+rm -rf "$run" && mkdir -p "$run/src" "$run/gradle"
+git archive --format=tar HEAD | tar -x -C "$run/src" || fail "git archive failed"
 bwrap --unshare-all --share-net --die-with-parent --new-session \
     --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
     --symlink usr/sbin /sbin --proc /proc --dev /dev --tmpfs /tmp \
     --ro-bind-try /run/systemd/resolve /run/systemd/resolve \
-    --ro-bind "$LOCAL_IDE" "$LOCAL_IDE" --bind "$repo" "$repo" --bind "$STATE/gradle" "$STATE/gradle" \
-    --clearenv --setenv PATH /usr/bin --setenv HOME /tmp --setenv GRADLE_USER_HOME "$STATE/gradle" --setenv LANG C.UTF-8 \
-    --chdir "$repo" \
-    ./gradlew --no-daemon -q -PlocalIde="$LOCAL_IDE" -PpluginVersion="$version" clean buildPlugin test \
+    --ro-bind "$LOCAL_IDE" "$LOCAL_IDE" --bind "$run" "$run" \
+    --clearenv --setenv PATH /usr/bin --setenv HOME /tmp --setenv GRADLE_USER_HOME "$run/gradle" --setenv LANG C.UTF-8 \
+    --chdir "$run/src" \
+    ./gradlew --no-daemon -q -PlocalIde="$LOCAL_IDE" -PpluginVersion="$version" buildPlugin test \
     || fail "build or tests failed"
-zip="$repo/build/distributions/collective-phpstorm-$version.zip"
+zip="$run/src/build/distributions/collective-phpstorm-$version.zip"
 [ -f "$zip" ] || fail "no $zip after the build"
 
 # 2. Sign and upload outside the sandbox and outside Gradle.
@@ -54,7 +59,6 @@ v() { grep -m1 "^$1=" "$SECRETS" | cut -d= -f2-; }
 [ -n "$(v KOLEKTYV_PLUGIN_PRIVATE_KEY_B64)" ] && [ -n "$(v KOLEKTYV_PLUGIN_CERT_CHAIN_B64)" ] \
     && [ -n "$(v JETBRAINS_MARKETPLACE_TOKEN)" ] || fail "signing key, certificate or Marketplace token missing in the secrets file"
 priv=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/kolektyv-release.XXXXXX")
-trap 'rm -rf "$priv"' EXIT
 chmod 700 "$priv"
 umask 077
 v KOLEKTYV_PLUGIN_CERT_CHAIN_B64 | base64 -d > "$priv/chain.pem"

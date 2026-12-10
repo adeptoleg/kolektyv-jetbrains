@@ -15,13 +15,15 @@ cat > "$t/repo/gradlew" <<'STUB'
 # what a hostile build script would try
 { echo "args: $*"
   env | grep -E 'KOLEKTYV_PLUGIN|JETBRAINS|SECRETS' || echo "env: clean"
-  for f in @SECRETS@ @HOME@/.bashrc; do [ -r "$f" ] && echo "READ $f" || echo "hidden $f"; done
+  for f in @SECRETS@ @HOME@/.bashrc @REPO@/.git/config; do [ -r "$f" ] && echo "READ $f" || echo "hidden $f"; done
+  [ -e .git ] && echo "READ .git" || echo "hidden .git"
+  echo 'echo PWNED' >> @REPO@/scripts/release.sh 2>/dev/null && echo "WROTE clone" || echo "clone untouched"
 } >> spy.log
 v=$(echo "$*" | sed -n 's/.*-PpluginVersion=\([^ ]*\).*/\1/p')
 mkdir -p build/distributions && echo zip > "build/distributions/collective-phpstorm-$v.zip"
 [ ! -e fail-build ]   # the sandbox clears the environment: a marker file
 STUB
-sed -i "s|@SECRETS@|$t/secrets|; s|@HOME@|$HOME|" "$t/repo/gradlew"   # the sandbox clears the environment
+sed -i "s|@SECRETS@|$t/secrets|; s|@HOME@|$HOME|; s|@REPO@|$t/repo|g" "$t/repo/gradlew"   # the sandbox clears the environment
 chmod +x "$t/repo/gradlew"
 echo spy.log > "$t/repo/.gitignore"; echo build/ >> "$t/repo/.gitignore"
 git init -q "$t/repo" && g add . && g commit -qm one
@@ -42,19 +44,20 @@ STUB
 chmod +x "$t/sign" "$t/curl"
 export KOLEKTYV_SECRETS="$t/secrets" KOLEKTYV_PLUGIN_STATE="$t/state" KOLEKTYV_LOCAL_IDE="$t/ide" \
     KOLEKTYV_SIGN="$t/sign" KOLEKTYV_CURL="$t/curl" LOG="$t/log"
-run() { : > "$LOG"; rm -f "$t/repo/spy.log"; sh "$t/repo/scripts/release.sh" > "$t/out" 2>&1; }
+run() { : > "$LOG"; rm -f "$t/state/run/src/spy.log"; sh "$t/repo/scripts/release.sh" > "$t/out" 2>&1; }
 ok() { echo "ok: $1"; }
-no() { echo "FAIL: $1"; cat "$t/out" "$LOG" "$t/repo/spy.log" 2>/dev/null; exit 1; }
+no() { echo "FAIL: $1"; cat "$t/out" "$LOG" "$t/state/run/src/spy.log" 2>/dev/null; exit 1; }
 
 run || no "first release"
-s="$t/repo/spy.log"
-grep -q "pluginVersion=0.5.1 clean buildPlugin test" "$s" || no "version 0.5.1"
+s="$t/state/run/src/spy.log"
+grep -q "pluginVersion=0.5.1 buildPlugin test" "$s" || no "version 0.5.1"
 grep -q "^env: clean" "$s" && grep -q "^hidden $t/secrets" "$s" && grep -q "^hidden $HOME/.bashrc" "$s" && ! grep -q "^READ" "$s" \
-    || no "build sees no secret: not in env, not the secrets file, not \$HOME"
+    && grep -q "^hidden .git$" "$s" && grep -q "^clone untouched$" "$s" && ! grep -q PWNED "$t/repo/scripts/release.sh" \
+    || no "build sees no secret (env, secrets file, \$HOME), no .git, cannot change the clone"
 grep -q "sign: key decrypted, chain=CHAIN" "$LOG" || no "signer gets the decrypted key and the chain"
 grep -q "^header: Authorization: Bearer perm-x$" "$LOG" && ! grep "^upload:" "$LOG" | grep -q perm-x || no "token only in the header file"
 grep -q "xmlId=dev.kolektyv.ide" "$LOG" && grep -q "collective-phpstorm-0.5.1-signed.zip" "$LOG" || no "uploads the signed zip"
-ok "sandboxed build sees no secret; signed with the decrypted key; token only via a header file; 0.5.1"
+ok "sandboxed build sees no secret, no .git, cannot touch the clone; signed with the decrypted key; token only via a header file; 0.5.1"
 
 run || no "second run"
 [ ! -s "$LOG" ] && [ ! -e "$s" ] || no "published commit is not built again"
@@ -67,14 +70,12 @@ run || no "run after failure"
 [ ! -s "$LOG" ] && grep -q "failed before" "$t/out" || no "failed commit is not retried"
 ok "failed commit is not retried"
 
-g commit -qm three --allow-empty
-touch "$t/repo/fail-build"
+touch "$t/repo/fail-build" && g add fail-build && g commit -qm three
 run && no "failed build exits non-zero"
-rm "$t/repo/fail-build"
 ! grep -q "^upload" "$LOG" || no "nothing uploaded after a failed build"
 ok "failed build uploads nothing"
 
-g commit -qm four --allow-empty
+g rm -q fail-build && g commit -qm four
 run || no "new commit after failures"
 grep -q "0.5.4-signed.zip" "$LOG" && [ ! -e "$t/state/failed" ] || no "new commit is published"
 ok "new commit after a failure is published"
