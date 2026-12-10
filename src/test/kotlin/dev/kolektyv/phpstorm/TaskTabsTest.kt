@@ -127,6 +127,20 @@ class TaskTabsTest {
     }
 
     @Test
+    fun setupAsksToConnectFirstThenToAddTheFolder() {
+        val bound = Scope.Bound(p("a", "/w/a"), chosen = false)
+        // not connected: the running app first, else the settings (also when a scope of an old connection is known)
+        assertEquals(SetupStep.CONNECT_APP, Setup.step(false, appFound = true, scope = bound))
+        assertEquals(SetupStep.OPEN_SETTINGS, Setup.step(false, appFound = false, scope = null))
+        // connected, folder unknown to the Collective: add it
+        assertEquals(SetupStep.ADD_FOLDER, Setup.step(true, appFound = false, scope = Scope.Unbound))
+        assertEquals(SetupStep.NONE, Setup.step(true, appFound = true, scope = bound))
+        assertEquals(SetupStep.NONE, Setup.step(true, appFound = false, scope = Scope.All))
+        // not known yet: nothing to ask
+        assertEquals(SetupStep.NONE, Setup.step(null, appFound = true, scope = null))
+    }
+
+    @Test
     fun parsesProjects() {
         val json = """{"data":[{"id":"p1","slug":"kredenc","name":"Kredenc","repo_path":"/home/u/kredenc"},
             {"id":"p2","slug":"","name":"broken","repo_path":"/x"}]}"""

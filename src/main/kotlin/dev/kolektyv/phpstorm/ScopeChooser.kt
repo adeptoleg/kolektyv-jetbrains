@@ -71,6 +71,20 @@ object ScopeChooser {
         CollectiveConnection.generations.bump()
     }
 
+    /** «Додати цю теку як проєкт» of the tool window (EDT): reads the connection, then [add]. */
+    fun addFolder(project: Project) {
+        val app = ApplicationManager.getApplication()
+        app.executeOnPooledThread {
+            val c = try {
+                CollectiveConnection.read()
+            } catch (_: RuntimeException) {
+                return@executeOnPooledThread
+            }
+            if (c.token.isNullOrBlank()) return@executeOnPooledThread
+            app.invokeLater({ add(project, c) }, project.disposed)
+        }
+    }
+
     /** Adds the folder of the IDE project as a Collective project, after the user confirmed the name and the folder. */
     private fun add(project: Project, c: Connection) {
         val base = project.basePath ?: return

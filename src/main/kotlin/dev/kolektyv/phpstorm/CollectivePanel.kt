@@ -121,6 +121,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     /** The Collective project of this IDE project ([ProjectScopes]) and the button to change it. */
     private val scopeLabel = JBLabel()
     private val scopeChange = JButton(I18n.message("scope.change"))
+    /** The first thing to do ([Setup]): connect, open the settings or add the folder; hidden when nothing is missing. */
+    private val setupButton = JButton()
+    /** EDT: null until the card thread knows; false — no token (or the app is down); [appFound] — the app runs here. */
+    private var connected: Boolean? = null
+    private var appFound = false
     private val openTab = JButton(I18n.message("tab.open"))
     private val header = JBLabel()
     private val decisionsPanel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0))
@@ -175,9 +180,13 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             add(refresh)
         }
         scopeChange.addActionListener { ScopeChooser.show(project, scopeChange) }
+        setupButton.addActionListener { onSetup() }
         val scopeRow = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
             add(scopeLabel, BorderLayout.CENTER)
-            add(scopeChange, BorderLayout.EAST)
+            add(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(4), 0)).apply {
+                add(setupButton)
+                add(scopeChange)
+            }, BorderLayout.EAST)
         }
         val top = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
             add(scopeRow, BorderLayout.NORTH)
@@ -400,9 +409,19 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 val text = if (CollectiveSettings.getInstance().followApp && DesktopLink.appDown) {
                     I18n.message("panel.app_down")
                 } else I18n.message("panel.no_token")
-                uiLive(gen, c) { setCardsStatus(text) }
+                // the panel offers «Підключити» when the app runs here (file read: on this thread, not the EDT)
+                val found = try {
+                    DesktopLink.discover() != null
+                } catch (_: RuntimeException) {
+                    false
+                }
+                uiLive(gen, c) {
+                    setCardsStatus(text)
+                    setConnected(false, found)
+                }
                 return
             }
+            uiLive(gen, c) { setConnected(true, false) }
             val api = CollectiveApi(c.url, c.token)
             val check = { ensureLive(gen, c) }
             val failures = mutableListOf<String>()
@@ -585,6 +604,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private fun resetConnection(conn: Long) {
         if (conn <= uiConn) return
         uiConn = conn
+        connected = null
         updatingPicker = true
         try {
             pickerModel.removeAllElements()
@@ -656,17 +676,70 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         if (statusLine.text != text) statusLine.text = text
     }
 
-    /** EDT: the scope line of the connection the UI shows; empty until the first task list of that connection. */
+    private fun setConnected(value: Boolean, found: Boolean) {
+        if (connected == value && appFound == found) return
+        connected = value
+        appFound = found
+        renderScope()
+    }
+
+    /**
+     * EDT: the line above the task picker — which project the tasks belong to, or the first thing the user must do
+     * ([Setup]) with its button: connect to the running app, open the settings, add this folder as a project.
+     */
     private fun renderScope() {
-        val text = when (val scope = ProjectScopes.getInstance(project).current(uiConn)) {
-            null -> ""
-            is Scope.Bound -> I18n.message(if (scope.chosen) "scope.chosen" else "scope.bound", scope.project.name)
-            Scope.All -> I18n.message("scope.all")
-            Scope.Unbound -> I18n.message("scope.unbound")
+        val scope = ProjectScopes.getInstance(project).current(uiConn)
+        val step = Setup.step(connected, appFound, scope)
+        val text = when (step) {
+            SetupStep.CONNECT_APP -> I18n.message("setup.app_found")
+            SetupStep.OPEN_SETTINGS -> I18n.message("setup.no_app")
+            else -> when (scope) {
+                null -> ""
+                is Scope.Bound -> I18n.message(if (scope.chosen) "scope.chosen" else "scope.bound", scope.project.name)
+                Scope.All -> I18n.message("scope.all")
+                Scope.Unbound -> I18n.message("scope.unbound")
+            }
         }
-        scopeLabel.text = text
-        scopeLabel.foreground = if (ProjectScopes.getInstance(project).current(uiConn) == Scope.Unbound) JBColor.RED
-        else UIUtil.getContextHelpForeground()
+        scopeLabel.text = "<html>" + PathLinks.escape(text) + "</html>"
+        scopeLabel.foreground = if (step == SetupStep.NONE) UIUtil.getContextHelpForeground() else JBColor.RED
+        setupButton.text = when (step) {
+            SetupStep.CONNECT_APP -> I18n.message("app.connect")
+            SetupStep.OPEN_SETTINGS -> I18n.message("setup.settings")
+            SetupStep.ADD_FOLDER -> I18n.message("scope.add")
+            SetupStep.NONE -> ""
+        }
+        setupButton.isVisible = step != SetupStep.NONE
+        setupButton.putClientProperty(SETUP_STEP, step)
+        scopeChange.isVisible = connected == true
+    }
+
+    private fun onSetup() {
+        when (setupButton.getClientProperty(SETUP_STEP) as? SetupStep) {
+            SetupStep.CONNECT_APP -> {
+                setupButton.isEnabled = false
+                ApplicationManager.getApplication().executeOnPooledThread {
+                    val failure = try {
+                        val found = DesktopLink.discover() ?: throw IllegalStateException(I18n.message("setup.app_gone"))
+                        DesktopLink.connect(found)
+                        null
+                    } catch (e: RuntimeException) {
+                        e.message ?: e.javaClass.simpleName
+                    }
+                    ui {
+                        setupButton.isEnabled = true
+                        if (failure != null) {
+                            actionStatus.error(I18n.message("app.connect_failed", failure))
+                            renderAction()
+                        }
+                        pollNow()
+                    }
+                }
+            }
+            SetupStep.OPEN_SETTINGS ->
+                com.intellij.openapi.options.ShowSettingsUtil.getInstance().showSettingsDialog(project, CollectiveConfigurable::class.java)
+            SetupStep.ADD_FOLDER -> ScopeChooser.addFolder(project)
+            else -> {}
+        }
     }
 
     private fun renderAction() {
@@ -1107,6 +1180,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         private const val MAX_PAGES_PER_TICK = 10
         private const val MAX_FEED_LINES = 1000
         private const val HTML_KEY = "kolektyv.html"
+        private const val SETUP_STEP = "kolektyv.setup"
     }
 }
 

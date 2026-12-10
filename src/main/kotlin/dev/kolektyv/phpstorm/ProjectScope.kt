@@ -213,3 +213,15 @@ object ScopeRules {
         return if (matched != null) Scope.Bound(matched, chosen = false) else Scope.Unbound
     }
 }
+
+/** What the tool window asks the user to do first (the line above the task picker). */
+enum class SetupStep { CONNECT_APP, OPEN_SETTINGS, ADD_FOLDER, NONE }
+
+/** Pure rule of [SetupStep]: connect first (to the running app when there is one), then add the folder. */
+object Setup {
+    fun step(connected: Boolean?, appFound: Boolean, scope: Scope?): SetupStep = when {
+        connected == false -> if (appFound) SetupStep.CONNECT_APP else SetupStep.OPEN_SETTINGS
+        scope == Scope.Unbound -> SetupStep.ADD_FOLDER
+        else -> SetupStep.NONE
+    }
+}
