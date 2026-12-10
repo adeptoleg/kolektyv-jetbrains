@@ -1,50 +1,86 @@
 #!/bin/sh
-# Scenarios of scripts/release.sh with a stub Gradle: no secret reaches the build, the version is 0.5.<commits>,
-# a published commit is not published again, a failed one is not retried, a new commit is.
+# Scenarios of scripts/release.sh with a stub gradlew (run in the real bwrap sandbox), a stub signer and a stub
+# upload: the build sees neither the secrets file nor $HOME nor any secret in its environment; the signer gets the
+# decrypted key, the upload gets the token only through a header file; version 0.5.<commits>; a published commit
+# is not published again, a failed one is not retried, a new one is.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-t=$(mktemp -d)
+t=$(mktemp -d "$HOME/.cache/kolektyv-release-test.XXXXXX")   # under $HOME: the sandbox must not see it
 trap 'rm -rf "$t"' EXIT
-git init -q "$t/repo"
-mkdir "$t/repo/scripts"
+g() { git -C "$t/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null "$@"; }
+mkdir -p "$t/repo/scripts" "$t/ide"
 cp "$here/release.sh" "$t/repo/scripts/"
-git -C "$t/repo" -c user.name=t -c user.email=t@t add . && git -C "$t/repo" -c user.name=t -c user.email=t@t commit -qm one
-cat > "$t/gradlew" <<'STUB'
+cat > "$t/repo/gradlew" <<'STUB'
 #!/bin/sh
-echo "$* | key=${KOLEKTYV_PLUGIN_PRIVATE_KEY:-} token=${JETBRAINS_MARKETPLACE_TOKEN:-}" >> "$LOG"
-case "$*" in *publishPlugin*) [ -z "${FAIL_PUBLISH:-}" ] ;; esac
+# what a hostile build script would try
+{ echo "args: $*"
+  env | grep -E 'KOLEKTYV_PLUGIN|JETBRAINS|SECRETS' || echo "env: clean"
+  for f in @SECRETS@ @HOME@/.bashrc; do [ -r "$f" ] && echo "READ $f" || echo "hidden $f"; done
+} >> spy.log
+v=$(echo "$*" | sed -n 's/.*-PpluginVersion=\([^ ]*\).*/\1/p')
+mkdir -p build/distributions && echo zip > "build/distributions/collective-phpstorm-$v.zip"
+[ ! -e fail-build ]   # the sandbox clears the environment: a marker file
 STUB
-chmod +x "$t/gradlew"
-printf 'KOLEKTYV_PLUGIN_PRIVATE_KEY_B64=%s\nKOLEKTYV_PLUGIN_CERT_CHAIN_B64=%s\nKOLEKTYV_PLUGIN_KEY_PASSWORD_B64=\nJETBRAINS_MARKETPLACE_TOKEN=perm-x\n' \
-    "$(printf 'PRIV' | base64)" "$(printf 'CHAIN' | base64)" > "$t/secrets"
-export KOLEKTYV_SECRETS="$t/secrets" KOLEKTYV_PLUGIN_STATE="$t/state" KOLEKTYV_GRADLEW="$t/gradlew" LOG="$t/log"
-run() { : > "$LOG"; sh "$t/repo/scripts/release.sh" > "$t/out" 2>&1; }
+sed -i "s|@SECRETS@|$t/secrets|; s|@HOME@|$HOME|" "$t/repo/gradlew"   # the sandbox clears the environment
+chmod +x "$t/repo/gradlew"
+echo spy.log > "$t/repo/.gitignore"; echo build/ >> "$t/repo/.gitignore"
+git init -q "$t/repo" && g add . && g commit -qm one
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -aes256 -pass pass:pw -out "$t/key.pem" 2>/dev/null
+printf 'KOLEKTYV_PLUGIN_PRIVATE_KEY_B64=%s\nKOLEKTYV_PLUGIN_CERT_CHAIN_B64=%s\nKOLEKTYV_PLUGIN_KEY_PASSWORD_B64=%s\nJETBRAINS_MARKETPLACE_TOKEN=perm-x\n' \
+    "$(base64 -w0 "$t/key.pem")" "$(printf 'CHAIN' | base64)" "$(printf pw | base64)" > "$t/secrets"
+cat > "$t/sign" <<'STUB'
+#!/bin/sh
+while [ $# -gt 0 ]; do case $1 in -in) i=$2;; -out) o=$2;; -key-file) k=$2;; -cert-file) c=$2;; esac; shift; done
+head -1 "$k" | grep -q 'BEGIN PRIVATE KEY' && echo "sign: key decrypted, chain=$(cat "$c")" >> "$LOG"; cp "$i" "$o"
+STUB
+cat > "$t/curl" <<'STUB'
+#!/bin/sh
+echo "upload: $*" >> "$LOG"
+while [ $# -gt 0 ]; do case $1 in -H) echo "header: $(cat "${2#@}")" >> "$LOG";; esac; shift; done
+[ -n "${FAIL_UPLOAD:-}" ] && { printf 400; exit 0; }; printf 200
+STUB
+chmod +x "$t/sign" "$t/curl"
+export KOLEKTYV_SECRETS="$t/secrets" KOLEKTYV_PLUGIN_STATE="$t/state" KOLEKTYV_LOCAL_IDE="$t/ide" \
+    KOLEKTYV_SIGN="$t/sign" KOLEKTYV_CURL="$t/curl" LOG="$t/log"
+run() { : > "$LOG"; rm -f "$t/repo/spy.log"; sh "$t/repo/scripts/release.sh" > "$t/out" 2>&1; }
 ok() { echo "ok: $1"; }
-no() { echo "FAIL: $1"; cat "$t/out" "$LOG"; exit 1; }
+no() { echo "FAIL: $1"; cat "$t/out" "$LOG" "$t/repo/spy.log" 2>/dev/null; exit 1; }
 
 run || no "first release"
-grep -q "pluginVersion=0.5.1 clean buildPlugin test | key= token=$" "$LOG" || no "build sees no secret, version 0.5.1"
-grep -q "signPlugin publishPlugin | key=PRIV token=perm-x$" "$LOG" || no "sign/publish get the secrets"
-ok "build without secrets, publish with them, version 0.5.1"
+s="$t/repo/spy.log"
+grep -q "pluginVersion=0.5.1 clean buildPlugin test" "$s" || no "version 0.5.1"
+grep -q "^env: clean" "$s" && grep -q "^hidden $t/secrets" "$s" && grep -q "^hidden $HOME/.bashrc" "$s" && ! grep -q "^READ" "$s" \
+    || no "build sees no secret: not in env, not the secrets file, not \$HOME"
+grep -q "sign: key decrypted, chain=CHAIN" "$LOG" || no "signer gets the decrypted key and the chain"
+grep -q "^header: Authorization: Bearer perm-x$" "$LOG" && ! grep "^upload:" "$LOG" | grep -q perm-x || no "token only in the header file"
+grep -q "xmlId=dev.kolektyv.ide" "$LOG" && grep -q "collective-phpstorm-0.5.1-signed.zip" "$LOG" || no "uploads the signed zip"
+ok "sandboxed build sees no secret; signed with the decrypted key; token only via a header file; 0.5.1"
 
 run || no "second run"
-[ ! -s "$LOG" ] || no "published commit is not built again"
+[ ! -s "$LOG" ] && [ ! -e "$s" ] || no "published commit is not built again"
 ok "published commit is not published again"
 
-git -C "$t/repo" -c user.name=t -c user.email=t@t commit -qm two --allow-empty
-FAIL_PUBLISH=1 run && no "failed upload exits non-zero"
-grep -q "0.5.2" "$t/out" || no "failure names the version"
+g commit -qm two --allow-empty
+FAIL_UPLOAD=1 run && no "failed upload exits non-zero"
+grep -q "0.5.2.*HTTP 400" "$t/out" || no "failure names the version and the HTTP code"
 run || no "run after failure"
 [ ! -s "$LOG" ] && grep -q "failed before" "$t/out" || no "failed commit is not retried"
 ok "failed commit is not retried"
 
-git -C "$t/repo" -c user.name=t -c user.email=t@t commit -qm three --allow-empty
-run || no "new commit after failure"
-grep -q "pluginVersion=0.5.3 signPlugin publishPlugin" "$LOG" && [ ! -e "$t/state/failed" ] || no "new commit is published"
+g commit -qm three --allow-empty
+touch "$t/repo/fail-build"
+run && no "failed build exits non-zero"
+rm "$t/repo/fail-build"
+! grep -q "^upload" "$LOG" || no "nothing uploaded after a failed build"
+ok "failed build uploads nothing"
+
+g commit -qm four --allow-empty
+run || no "new commit after failures"
+grep -q "0.5.4-signed.zip" "$LOG" && [ ! -e "$t/state/failed" ] || no "new commit is published"
 ok "new commit after a failure is published"
 
-: > "$t/secrets.empty"
-git -C "$t/repo" -c user.name=t -c user.email=t@t commit -qm four --allow-empty
-KOLEKTYV_SECRETS="$t/secrets.empty" run && no "missing token exits non-zero"
-grep -q "missing in the secrets file" "$t/out" && ! grep -q publishPlugin "$LOG" || no "no upload without secrets"
-ok "no upload when the secrets file lacks them"
+g commit -qm five --allow-empty
+printf 'JETBRAINS_MARKETPLACE_TOKEN=perm-x\n' > "$t/secrets"
+run && no "missing key exits non-zero"
+grep -q "missing in the secrets file" "$t/out" && ! grep -q "^upload" "$LOG" || no "no upload without the key"
+ok "no upload when the secrets file lacks the key"

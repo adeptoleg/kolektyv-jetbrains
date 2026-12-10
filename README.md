@@ -101,9 +101,12 @@ php artisan collective:token <email>
 запускає `scripts/release.sh`:
 
 1. Версія — `0.5.<кількість комітів>`; кожен коміт публікується один раз (`~/.local/state/kolektyv-plugin-release/published`).
-2. `clean buildPlugin test` — без жодного секрету в середовищі.
-3. Лише після цього `signPlugin publishPlugin` із секретами з файлу `KOLEKTYV_SECRETS` (`KOLEKTYV_PLUGIN_*_B64`,
-   `JETBRAINS_MARKETPLACE_TOKEN`).
+2. `clean buildPlugin test` — у пісочниці `bwrap`: видно лише клон, власну теку Gradle і IDE (лише читання); ні
+   домашньої теки, ні файлу секретів, середовище порожнє.
+3. Підпис і завантаження — без Gradle: закріплений за sha256 Marketplace ZIP Signer (з Maven Central) підписує архів
+   і перевіряє підпис, `curl` завантажує. Секрети — з файлу `KOLEKTYV_SECRETS` (`KOLEKTYV_PLUGIN_*_B64`,
+   `JETBRAINS_MARKETPLACE_TOKEN`) у приватну теку `$XDG_RUNTIME_DIR` (пароль ключа — через stdin, токен — файлом
+   заголовка), не в argv і не в середовище збірки.
 4. Збій — коміт позначається (`…/failed`) і вдруге не пробується; наступний коміт або видалення файлу — нова спроба.
    Журнал — `journalctl --user -u kolektyv-plugin-release`.
 
