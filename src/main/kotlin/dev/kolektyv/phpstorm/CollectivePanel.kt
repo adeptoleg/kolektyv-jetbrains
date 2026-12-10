@@ -2,11 +2,9 @@ package dev.kolektyv.phpstorm
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.Messages
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.ui.JBColor
 import com.intellij.ui.JBSplitter
 import com.intellij.ui.components.JBLabel
@@ -22,7 +20,6 @@ import java.awt.Component
 import java.awt.FlowLayout
 import java.awt.KeyboardFocusManager
 import java.awt.Point
-import java.nio.file.Path
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledFuture
@@ -121,6 +118,15 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     /** Card summaries accepted after the last task list snapshot; a reopened window applies them. */
     private val pickerOverrides = PickerOverrides()
     private val statusLine = JBLabel()
+    /** The Collective project of this IDE project ([ProjectScopes]) and the button to change it. */
+    private val scopeLabel = JBLabel()
+    private val scopeChange = JButton(I18n.message("scope.change"))
+    /** The first thing to do ([Setup]): connect, open the settings or add the folder; hidden when nothing is missing. */
+    private val setupButton = JButton()
+    /** EDT: the link as the last task list saw it ([Setup]); [appFound] — the Kolektyv app runs on this computer. */
+    private var link = Link.UNKNOWN
+    private var appFound = false
+    private val openTab = JButton(I18n.message("tab.open"))
     private val header = JBLabel()
     private val decisionsPanel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0))
     private val nodesPanel = JPanel(VerticalLayout(JBUI.scale(2)))
@@ -166,11 +172,29 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             add(statusLine)
             add(actionRow)
         }
+        openTab.toolTipText = I18n.message("tab.open_hint")
+        openTab.isVisible = TaskTabs.available()
+        openTab.addActionListener { (picker.selectedItem as? TaskSummary)?.let { TaskTabs.open(project, it.id, it.title) } }
+        val buttons = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(4), 0)).apply {
+            add(openTab)
+            add(refresh)
+        }
+        scopeChange.addActionListener { ScopeChooser.show(project, scopeChange) }
+        setupButton.addActionListener { onSetup() }
+        val scopeRow = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
+            add(scopeLabel, BorderLayout.CENTER)
+            add(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(4), 0)).apply {
+                add(setupButton)
+                add(scopeChange)
+            }, BorderLayout.EAST)
+        }
         val top = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
+            add(scopeRow, BorderLayout.NORTH)
             add(picker, BorderLayout.CENTER)
-            add(refresh, BorderLayout.EAST)
+            add(buttons, BorderLayout.EAST)
             add(lines, BorderLayout.SOUTH)
         }
+        renderScope()
 
         val info = JPanel(VerticalLayout(JBUI.scale(6))).apply {
             border = JBUI.Borders.empty(4)
@@ -385,7 +409,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 val text = if (CollectiveSettings.getInstance().followApp && DesktopLink.appDown) {
                     I18n.message("panel.app_down")
                 } else I18n.message("panel.no_token")
-                uiLive(gen, c) { setCardsStatus(text) }
+                val found = appRunsHere()
+                uiLive(gen, c) {
+                    setCardsStatus(text)
+                    setLink(Link.NO_TOKEN, found)
+                }
                 return
             }
             val api = CollectiveApi(c.url, c.token)
@@ -396,13 +424,21 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 try {
                     awaitStatusBudget(gen, c)
                     val entries = poller.loadTaskList(api, c, gen, check)
-                    uiLive(gen, c) { setPickerEntries(entries) }
+                    uiLive(gen, c) {
+                        setPickerEntries(entries)
+                        setLink(Link.OK, false)
+                    }
                 } catch (e: PollStopped) {
                     throw e
                 } catch (e: CredentialReadFailed) {
                     throw e
                 } catch (e: CollectiveApiException) {
                     failures += I18n.message("error.prefix", e.message)
+                    // a refused token or no answer: the setup line offers the way to fix it again
+                    val status = e.status
+                    val refused = status == 401 || status == 403
+                    val found = refused && appRunsHere()
+                    uiLive(gen, c) { setLink(Setup.afterFailure(status, link), if (refused) found else appFound) }
                 } catch (e: RuntimeException) {
                     failures += I18n.message("error.prefix", I18n.message("error.unexpected_with", e.javaClass.simpleName))
                 }
@@ -567,6 +603,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private fun resetConnection(conn: Long) {
         if (conn <= uiConn) return
         uiConn = conn
+        link = Link.UNKNOWN
         updatingPicker = true
         try {
             pickerModel.removeAllElements()
@@ -595,6 +632,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         selectedStatus = null
         feedStatus = null
         renderStatus()
+        renderScope()
     }
 
     /** EDT, visible and current connection only: shows the events kept for the selection [selGen] while hidden. */
@@ -635,6 +673,80 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private fun renderStatus() {
         val text = listOfNotNull(cardsStatus, selectedStatus, feedStatus).joinToString(" · ")
         if (statusLine.text != text) statusLine.text = text
+    }
+
+    /** Card thread: does the Kolektyv app run here (its connect file is there)? A file read, never on the EDT. */
+    private fun appRunsHere(): Boolean = try {
+        DesktopLink.discover() != null
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    private fun setLink(value: Link, found: Boolean) {
+        link = value
+        appFound = found
+        renderScope()
+    }
+
+    /**
+     * EDT: the line above the task picker — which project the tasks belong to, or the first thing the user must do
+     * ([Setup]) with its button: connect to the running app, open the settings, add this folder as a project.
+     */
+    private fun renderScope() {
+        val scope = ProjectScopes.getInstance(project).current(uiConn)
+        val step = Setup.step(link, appFound, scope)
+        val text = when {
+            link == Link.REJECTED -> I18n.message(if (appFound) "setup.rejected_app" else "setup.rejected")
+            link == Link.UNREACHABLE -> I18n.message("setup.unreachable")
+            step == SetupStep.CONNECT_APP -> I18n.message("setup.app_found")
+            step == SetupStep.OPEN_SETTINGS -> I18n.message("setup.no_app")
+            else -> when (scope) {
+                null -> ""
+                is Scope.Bound -> I18n.message(if (scope.chosen) "scope.chosen" else "scope.bound", scope.project.name)
+                Scope.All -> I18n.message("scope.all")
+                Scope.Unbound -> I18n.message("scope.unbound")
+            }
+        }
+        scopeLabel.text = "<html>" + PathLinks.escape(text) + "</html>"
+        scopeLabel.foreground = if (step == SetupStep.NONE) UIUtil.getContextHelpForeground() else JBColor.RED
+        setupButton.text = when (step) {
+            SetupStep.CONNECT_APP -> I18n.message("app.connect")
+            SetupStep.OPEN_SETTINGS -> I18n.message("setup.settings")
+            SetupStep.ADD_FOLDER -> I18n.message("scope.add")
+            SetupStep.NONE -> ""
+        }
+        setupButton.isVisible = step != SetupStep.NONE
+        setupButton.putClientProperty(SETUP_STEP, step)
+        scopeChange.isVisible = link == Link.OK
+    }
+
+    private fun onSetup() {
+        when (setupButton.getClientProperty(SETUP_STEP) as? SetupStep) {
+            SetupStep.CONNECT_APP -> {
+                setupButton.isEnabled = false
+                ApplicationManager.getApplication().executeOnPooledThread {
+                    val failure = try {
+                        val found = DesktopLink.discover() ?: throw IllegalStateException(I18n.message("setup.app_gone"))
+                        DesktopLink.connect(found)
+                        null
+                    } catch (e: RuntimeException) {
+                        e.message ?: e.javaClass.simpleName
+                    }
+                    ui {
+                        setupButton.isEnabled = true
+                        if (failure != null) {
+                            actionStatus.error(I18n.message("app.connect_failed", failure))
+                            renderAction()
+                        }
+                        pollNow()
+                    }
+                }
+            }
+            SetupStep.OPEN_SETTINGS ->
+                com.intellij.openapi.options.ShowSettingsUtil.getInstance().showSettingsDialog(project, CollectiveConfigurable::class.java)
+            SetupStep.ADD_FOLDER -> ScopeChooser.addFolder(project)
+            else -> {}
+        }
     }
 
     private fun renderAction() {
@@ -881,22 +993,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
 
     /** Opens a project-relative path at [line]; does nothing visible except a status text when the file is absent. */
     private fun openFile(relative: String, line: Int?) {
-        val base = project.basePath?.let { Path.of(it).normalize() } ?: return
-        val target = base.resolve(relative).normalize()
-        val file = if (target.startsWith(base)) LocalFileSystem.getInstance().findFileByNioFile(target) else null
-        if (file == null || file.isDirectory) {
-            statusLine.text = I18n.message("panel.no_file", relative)
-            return
-        }
-        OpenFileDescriptor(project, file, maxOf(0, (line ?: 1) - 1), 0).navigate(true)
+        if (!ProjectFiles.open(project, relative, line)) statusLine.text = I18n.message("panel.no_file", relative)
     }
 
     /** For [PathLinks.find]: true when [relative] is an existing file of the project (root-level file links). */
-    private fun projectFileExists(relative: String): Boolean {
-        val base = project.basePath?.let { Path.of(it).normalize() } ?: return false
-        val target = base.resolve(relative).normalize()
-        return target.startsWith(base) && target.toFile().isFile
-    }
+    private fun projectFileExists(relative: String): Boolean = ProjectFiles.exists(project, relative)
 
     // ---- actions ----
 
@@ -1086,6 +1187,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         private const val MAX_PAGES_PER_TICK = 10
         private const val MAX_FEED_LINES = 1000
         private const val HTML_KEY = "kolektyv.html"
+        private const val SETUP_STEP = "kolektyv.setup"
     }
 }
 
