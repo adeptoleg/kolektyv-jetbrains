@@ -42,5 +42,6 @@ a:hover { text-decoration: underline; }
 code { background: var(--field); border-radius: 3px; padding: 0 3px; }
 img.thumb { display: block; max-width: 360px; max-height: 240px; margin: 4px 0; border: 1px solid var(--border);
             cursor: zoom-in; }
+img.thumb.unloaded { min-width: 120px; min-height: 40px; cursor: pointer; color: var(--muted); }
 img.thumb.full { max-width: 100%; max-height: none; cursor: zoom-out; }
 #newer { position: sticky; bottom: 4px; left: 50%; }

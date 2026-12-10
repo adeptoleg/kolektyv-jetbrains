@@ -51,7 +51,7 @@ object ProjectMatch {
         gitFile: (Path) -> String? = ::readGitFile,
     ): KolektyvProject? {
         val dir = path(base)?.let(real) ?: return null
-        val candidates = listOfNotNull(dir, worktreeMain(dir, gitFile)?.let(real))
+        val candidates = listOfNotNull(dir, inMainRepository(dir, gitFile)?.let(real))
         return candidates.firstNotNullOfOrNull { c -> deepest(c, projects, real) }
     }
 
@@ -62,9 +62,28 @@ object ProjectMatch {
             .maxByOrNull { (_, root) -> root.nameCount }
             ?.first
 
-    /** The main repository of a linked worktree at [dir]; null when `.git` there is a folder or absent. */
-    fun worktreeMain(dir: Path, gitFile: (Path) -> String? = ::readGitFile): Path? {
-        val text = gitFile(dir.resolve(".git")) ?: return null
+    /**
+     * [dir] translated into the main repository when it lies in a linked worktree: the nearest folder up from [dir]
+     * with a `.git` is the git root; when that `.git` is a worktree file, the same relative path under the main
+     * repository (`/w/repo-feature/backend` → `/w/repo/backend`). Null in a main repository or outside git.
+     * [gitFile] gives the text of a `.git` file, "" for a `.git` folder and null when there is none.
+     */
+    fun inMainRepository(dir: Path, gitFile: (Path) -> String? = ::readGitFile): Path? {
+        var root: Path? = dir
+        while (root != null) {
+            val text = gitFile(root.resolve(".git"))
+            if (text != null) {
+                val main = worktreeMain(root, text) ?: return null
+                return main.resolve(root.relativize(dir)).normalize()
+            }
+            root = root.parent
+        }
+        return null
+    }
+
+    /** The main repository of the linked worktree [dir] whose `.git` file says [text]; null for anything else. */
+    fun worktreeMain(dir: Path, text: String): Path? {
+        if (text.isEmpty()) return null
         val line = text.lineSequence().firstOrNull { it.startsWith("gitdir:") } ?: return null
         val gitdir = path(line.removePrefix("gitdir:").trim())?.let { if (it.isAbsolute) it else dir.resolve(it) }?.normalize()
             ?: return null
@@ -96,9 +115,13 @@ object ProjectMatch {
         return abs
     }
 
-    /** The `.git` file of a linked worktree (small); null when it is a folder, absent or too big. */
+    /** The text of a small `.git` file (a linked worktree), "" for a `.git` folder or another `.git`, null when absent. */
     private fun readGitFile(p: Path): String? = try {
-        if (Files.isRegularFile(p) && Files.size(p) < 4096) Files.readString(p) else null
+        when {
+            !Files.exists(p, java.nio.file.LinkOption.NOFOLLOW_LINKS) -> null
+            Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS) && Files.size(p) < 4096 -> Files.readString(p)
+            else -> ""
+        }
     } catch (_: Exception) {
         null
     }

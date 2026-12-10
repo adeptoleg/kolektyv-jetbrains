@@ -9,8 +9,7 @@
   var card = null;
   var ready = false;
   var queue = [];
-  var images = {};      // path -> data URI | false (refused) | null (asked)
-  var waiting = {};     // path -> [img]
+  var waiting = {};     // path -> [img] while the plugin reads the image
   var questionDrafts = {};
   var SVG = 'http://www.w3.org/2000/svg';
 
@@ -72,26 +71,77 @@
     });
   }
 
+  // Images: the plugin sends each as a data: URI on request. Memory is bounded: at most MAX_IMAGES previews hold their
+  // data at once and the cache holds only the data of shown previews, at most IMAGE_BYTES in all; an older preview is
+  // unloaded (a click loads it again) and a preview whose feed row or question is gone gives its data back.
+  var MAX_IMAGES = 24;
+  var IMAGE_BYTES = 48 * 1024 * 1024;
+  var cache = {};       // path -> {data, refs}
+  var cacheBytes = 0;
+  var loaded = [];      // previews that hold data, oldest first
+  var refused = {};     // path -> true
+
+  function failed() { return el('span', 'error', ' ' + t('room.image_failed')); }
+
   function image(path) {
-    var known = images[path];
-    if (known === false) return el('span', 'error', ' ' + t('room.image_failed'));
-    var img = el('img', 'thumb');
+    if (refused[path]) return failed();
+    var img = el('img', 'thumb unloaded');
     img.alt = path;
-    img.addEventListener('click', function () { img.classList.toggle('full'); });
-    if (typeof known === 'string') img.src = known;
-    else {
-      (waiting[path] = waiting[path] || []).push(img);
-      if (known === undefined) { images[path] = null; post({op: 'image', path: path}); }
-    }
+    img.dataset.path = path;
+    img.addEventListener('click', function () {
+      if (img.classList.contains('unloaded')) request(img); else img.classList.toggle('full');
+    });
+    request(img);
     return img;
   }
 
+  function request(img) {
+    var path = img.dataset.path;
+    if (cache[path]) { show(img); return; }
+    if (waiting[path]) { if (waiting[path].indexOf(img) < 0) waiting[path].push(img); return; }
+    waiting[path] = [img];
+    post({op: 'image', path: path});
+  }
+
+  function show(img) {
+    var c = cache[img.dataset.path];
+    if (!c || !img.classList.contains('unloaded')) return;
+    img.src = c.data;
+    img.classList.remove('unloaded');
+    c.refs++;
+    loaded.push(img);
+    trimImages();
+  }
+
+  function unload(img) {
+    if (img.classList.contains('unloaded')) return;
+    img.removeAttribute('src');
+    img.classList.add('unloaded');
+    img.classList.remove('full');
+    var path = img.dataset.path, c = cache[path];
+    if (c && --c.refs <= 0) { cacheBytes -= c.data.length; delete cache[path]; }
+  }
+
+  /** Gives back the data of previews that left the page, then unloads the oldest ones over the limits. */
+  function trimImages() {
+    var kept = [];
+    loaded.forEach(function (img) { if (img.isConnected) kept.push(img); else unload(img); });
+    loaded = kept;
+    while (loaded.length > 1 && (loaded.length > MAX_IMAGES || cacheBytes > IMAGE_BYTES)) unload(loaded.shift());
+  }
+
   function onImage(path, data) {
-    images[path] = (typeof data === 'string' && data.indexOf('data:image/') === 0) ? data : false;
-    (waiting[path] || []).forEach(function (img) {
-      if (images[path]) img.src = images[path]; else img.replaceWith(el('span', 'error', ' ' + t('room.image_failed')));
-    });
+    var list = waiting[path] || [];
     delete waiting[path];
+    if (!(typeof data === 'string' && data.indexOf('data:image/') === 0)) {
+      refused[path] = true;
+      list.forEach(function (img) { if (img.isConnected) img.replaceWith(failed()); });
+      return;
+    }
+    if (!cache[path]) { cache[path] = {data: data, refs: 0}; cacheBytes += data.length; }
+    list.forEach(function (img) { if (img.isConnected) show(img); });
+    var c = cache[path];
+    if (c && c.refs <= 0) { cacheBytes -= c.data.length; delete cache[path]; }
   }
 
   // ---- card ----
@@ -129,20 +179,47 @@
     });
   }
 
+  // Questions are updated in place while the same questions are open, so a textarea being edited keeps its text, its
+  // caret and its selection across the 5 s refreshes; a new or closed question rebuilds the list, keeping the drafts
+  // and the caret of the focused answer.
+  var shownQuestions = '';   // ids of the rendered questions
+  var questionViews = {};    // id -> {body, bodyKey, area, button}
+
+  function questionBody(view, q) {
+    var key = JSON.stringify(q.body) + '|' + q.askedBy;
+    if (view.bodyKey === key) return;
+    view.bodyKey = key;
+    view.body.replaceChildren(el('span', 'who', q.askedBy + ': '));
+    segments(view.body, q.body);
+  }
+
   function renderQuestions(c) {
     var box = $('questions');
-    // keep the typed answers across re-renders
+    var qs = c ? c.questions : [];
+    var ids = qs.map(function (q) { return q.id; }).join(',');
+    if (ids === shownQuestions && ids !== '') {
+      qs.forEach(function (q) {
+        var v = questionViews[q.id];
+        questionBody(v, q);
+        v.area.disabled = !q.enabled;
+        v.button.disabled = !q.enabled;
+      });
+      box.querySelector('h2').textContent = t('room.questions') + ' (' + qs.length + ')';
+      trimImages();
+      return;
+    }
+    var active = document.activeElement;
+    var focused = active && active.dataset && active.dataset.q ? {id: active.dataset.q, start: active.selectionStart, end: active.selectionEnd} : null;
     box.querySelectorAll('textarea[data-q]').forEach(function (a) { questionDrafts[a.dataset.q] = a.value; });
-    var focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.q : null;
     box.replaceChildren();
-    if (!c || !c.questions.length) return;
-    box.appendChild(el('h2', null, t('room.questions') + ' (' + c.questions.length + ')'));
-    c.questions.forEach(function (q) {
+    questionViews = {};
+    shownQuestions = ids;
+    if (qs.length) box.appendChild(el('h2', null, t('room.questions') + ' (' + qs.length + ')'));
+    qs.forEach(function (q) {
       var wrap = el('div', 'question');
-      var p = el('div', 'body');
-      p.appendChild(el('span', 'who', q.askedBy + ': '));
-      segments(p, q.body);
-      wrap.appendChild(p);
+      var view = {body: el('div', 'body'), bodyKey: null};
+      questionBody(view, q);
+      wrap.appendChild(view.body);
       var row = el('div', 'row');
       var area = el('textarea');
       area.rows = 2;
@@ -160,8 +237,15 @@
       row.appendChild(b);
       wrap.appendChild(row);
       box.appendChild(wrap);
-      if (focused === q.id) area.focus();
+      view.area = area;
+      view.button = b;
+      questionViews[q.id] = view;
+      if (focused && focused.id === q.id) {
+        area.focus();
+        if (focused.start != null) area.setSelectionRange(focused.start, focused.end);
+      }
     });
+    trimImages();
   }
 
   // ---- charts (SVG, from the card data) ----
@@ -235,6 +319,7 @@
       feed.appendChild(row);
     });
     while (feed.childElementCount > MAX) feed.removeChild(feed.firstElementChild);
+    trimImages();
     if (stick) main.scrollTop = main.scrollHeight;
     else if (list.length) $('newer').hidden = false;
   }
@@ -270,6 +355,10 @@
         case 'reset':
           renderCard(null);
           $('feed').replaceChildren();
+          trimImages();
+          // the request of the old connection never reports back: the composer is free again
+          $('message').disabled = false;
+          $('send').disabled = false;
           setLine('status-line', '');
           setLine('action-line', '');
           break;

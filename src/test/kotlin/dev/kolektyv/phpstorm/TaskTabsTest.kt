@@ -70,6 +70,20 @@ class TaskTabsTest {
             if (f == Path.of("/home/u/Projects/collective-tabs/.git")) "gitdir: /home/u/Projects/collective/.git/worktrees/tabs\n" else null
         }
         assertEquals("kolektyv", ProjectMatch.match("/home/u/Projects/collective-tabs", projects, same, git)?.slug)
+        // a subfolder of the worktree: the git root is found above it (review of PR #6)
+        assertEquals("kolektyv", ProjectMatch.match("/home/u/Projects/collective-tabs/app/Http", projects, same, git)?.slug)
+        val nested = listOf(p("mono", "/w/repo"), p("backend", "/w/repo/backend"))
+        val wt: (Path) -> String? = { f -> if (f == Path.of("/w/repo-feature/.git")) "gitdir: /w/repo/.git/worktrees/feature" else null }
+        assertEquals("backend", ProjectMatch.match("/w/repo-feature/backend/src", nested, same, wt)?.slug)
+        // a .git folder nearer than the worktree file ends the search (a nested repository)
+        val inner: (Path) -> String? = { f ->
+            when (f) {
+                Path.of("/home/u/Projects/collective-tabs/vendor/pkg/.git") -> ""
+                Path.of("/home/u/Projects/collective-tabs/.git") -> "gitdir: /home/u/Projects/collective/.git/worktrees/tabs"
+                else -> null
+            }
+        }
+        assertNull(ProjectMatch.match("/home/u/Projects/collective-tabs/vendor/pkg", projects, same, inner))
         // a gitdir that is no worktree of a main repository gives nothing
         val odd: (Path) -> String? = { "gitdir: /somewhere/else/modules/x" }
         assertNull(ProjectMatch.match("/home/u/other", projects, same, odd))
@@ -227,6 +241,17 @@ class TaskTabsTest {
         for (bad in listOf("fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon", "import(")) {
             assertFalse("room.js uses $bad", js.contains(bad))
         }
+    }
+
+    @Test
+    fun pageFreesTheComposerOnResetAndBoundsImageMemory() {
+        val js = File("src/main/resources/kolektyv/room.js").readText()
+        val reset = js.substringAfter("case 'reset':").substringBefore("break;")
+        assertTrue(reset.contains("\$('message').disabled = false"))
+        assertTrue(reset.contains("\$('send').disabled = false"))
+        assertTrue(js.contains("MAX_IMAGES") && js.contains("IMAGE_BYTES") && js.contains("function trimImages"))
+        // the feed trim gives the image data of removed rows back
+        assertTrue(js.substringAfter("while (feed.childElementCount > MAX)").substringBefore("if (stick)").contains("trimImages()"))
     }
 
     @Test

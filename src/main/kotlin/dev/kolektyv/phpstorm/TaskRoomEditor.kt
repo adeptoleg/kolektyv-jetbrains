@@ -404,8 +404,16 @@ class TaskRoomEditor(private val project: Project, private val file: TaskVirtual
                 call(CollectiveApi(read.url, read.token)) { if (CollectiveConnection.read().gen != conn) throw Changed() }
                 null
             } catch (_: Changed) {
+                // a newer connection: [resetConnection] already freed the locks of this one
                 return@executeOnPooledThread
-            } catch (_: CredentialReadFailed) {
+            } catch (e: CredentialReadFailed) {
+                // no new generation here, so nothing else frees the locks: free them now and say why
+                val text = I18n.message("error.token_read", e.message)
+                ui {
+                    if (uiConn != conn || !CollectiveConnection.generations.isCurrent(conn)) return@ui
+                    onFinish()
+                    action(text, true)
+                }
                 return@executeOnPooledThread
             } catch (e: CollectiveApiException) {
                 e.message
