@@ -88,6 +88,11 @@ run || no "new commit after failures"
 grep -q "0.5.4-signed.zip" "$LOG" && [ ! -e "$t/state/failed" ] || no "new commit is published"
 ok "new commit after a failure is published"
 
+g commit -qm created --allow-empty
+CODE=201 ANSWER='{"id":2,"version":"x","approve":false}' run || no "201 Created is a publication"
+grep -qx "$(g rev-parse HEAD)" "$t/state/published" && ! grep -qx "$(g rev-parse HEAD)" "$t/state/failed" || no "201 marks the commit published"
+ok "201 Created (the real answer of the Marketplace) is a publication"
+
 g commit -qm five --allow-empty
 printf 'JETBRAINS_MARKETPLACE_TOKEN=perm-x\n' > "$t/secrets"
 run && no "missing key exits non-zero"
