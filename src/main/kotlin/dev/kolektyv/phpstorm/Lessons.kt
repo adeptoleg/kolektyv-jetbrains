@@ -32,6 +32,11 @@ data class Lesson(
     val reason: String,
     val awaiting: String,
     val curatorReason: String?,
+    /** The project the lesson belongs to; null — a lesson of the user or a global one (or a server before `project`). */
+    val projectId: String? = null,
+    val projectName: String? = null,
+    /** The server said the project (`project`, even null): false — a server before kolektyv#71 that cannot filter. */
+    val projectKnown: Boolean = true,
 )
 
 object LessonJson {
@@ -43,6 +48,9 @@ object LessonJson {
                 // a server before `awaiting`: every draft is the human's (its web page listed them all)
                 it.strOrNull("awaiting") ?: if (it.str("status") == "draft") "human" else "",
                 it.strOrNull("curator_reason")?.takeIf { r -> r.isNotBlank() },
+                it.objOrNull("project")?.strOrNull("id")?.takeIf { id -> id.isNotBlank() },
+                it.objOrNull("project")?.strOrNull("name")?.takeIf { n -> n.isNotBlank() },
+                it.has("project"),
             )
         }.filter { it.versionId > 0 }
 }
@@ -54,7 +62,20 @@ object LessonRules {
     /** At most this many lessons open in one click (each is an editor tab). */
     const val OPEN_MAX = 10
 
-    fun forHuman(all: List<Lesson>): List<Lesson> = all.filter { it.status == "draft" && it.awaiting == "human" }
+    /**
+     * Drafts the user decides. [projectId] — the project bound to this IDE project: only its lessons and the lessons of
+     * no project (the server filters with `?project=` too; a lesson of another project never shows here — calculacore
+     * showed four kredenc drafts, 2026-12-11). null — every project («all projects» or no binding).
+     */
+    /**
+     * Pure: the server does not say the project of a lesson (before kolektyv#71), so in a bound project lessons of
+     * other projects can show — the user is told (review of PR #10).
+     */
+    fun unfiltered(all: List<Lesson>, projectId: String?): Boolean = projectId != null && all.any { !it.projectKnown }
+
+    fun forHuman(all: List<Lesson>, projectId: String? = null): List<Lesson> = all.filter {
+        it.status == "draft" && it.awaiting == "human" && (projectId == null || it.projectId == null || it.projectId == projectId)
+    }
 }
 
 /** Lesson drafts open as read-only Markdown files with «Схвалити» / «Відхилити» above them ([LessonBanner]). */
@@ -69,7 +90,7 @@ object LessonFiles {
      */
     fun text(l: Lesson): String = buildString {
         append("# ").append(MarkdownText.line(l.title.ifBlank { l.name })).append("\n\n")
-        append(MarkdownText.line("${l.name} v${l.version} · ${l.scope}")).append("\n\n")
+        append(MarkdownText.line("${l.name} v${l.version} · ${l.scope}" + (l.projectName?.let { " · $it" } ?: ""))).append("\n\n")
         if (l.reason.isNotBlank()) append(MarkdownText.fenced(l.reason)).append("\n")
         append(MarkdownText.fenced(l.body))
     }
@@ -137,12 +158,15 @@ class LessonBanner : EditorNotificationProvider {
 @Service(Service.Level.PROJECT)
 class LessonState {
     @Volatile private var gen = -1L
+    @Volatile private var projectId: String? = null
     @Volatile private var nextAt = 0L
 
-    fun due(gen: Long, now: Long): Boolean = gen != this.gen || now >= nextAt
+    /** Due once a minute, and at once when the connection or the bound project changed. */
+    fun due(gen: Long, projectId: String?, now: Long): Boolean = gen != this.gen || projectId != this.projectId || now >= nextAt
 
-    fun checked(gen: Long, now: Long) {
+    fun checked(gen: Long, projectId: String?, now: Long) {
         this.gen = gen
+        this.projectId = projectId
         nextAt = now + LessonRules.POLL_MS
     }
 

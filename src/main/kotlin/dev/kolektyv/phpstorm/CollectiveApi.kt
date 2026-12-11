@@ -123,8 +123,8 @@ class CollectiveApi(
         post("/api/v1/tasks/${seg(taskId)}/roles", mapOf("role" to role, "occupant" to occupant, "project" to if (wholeProject) "1" else "0"), OK),
     )
 
-    /** `GET /api/v1/skills`: lesson drafts the user may decide. */
-    fun lessons(): List<Lesson> = LessonJson.parse(get("/api/v1/skills"))
+    /** `GET /api/v1/skills`: lesson drafts the user may decide; [projectId] — only that project's and those of no project. */
+    fun lessons(projectId: String? = null): List<Lesson> = LessonJson.parse(get("/api/v1/skills", mapOf("project" to projectId)))
 
     /** `POST /api/v1/skill-versions/{id}/decision`: promote | reject a lesson draft. */
     fun decideLesson(versionId: Long, decision: String) {
