@@ -417,7 +417,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             if (!poller.sync(c.gen)) return
             ensureLive(gen, c)
             val plan = poller.plan(gen, PollMode.WINDOW, null, cardThreadFree = true, feedThreadFree = false)
-            if (!plan.taskList && !plan.activeCards) return
+            // knowledge has its own pace (10 s while collected, at once after a decision): not only with the task list
+            if (!plan.taskList && !plan.activeCards) {
+                if (!c.token.isNullOrBlank()) loadKnowledge(CollectiveApi(c.url, c.token), c, gen)
+                return
+            }
             if (c.token.isNullOrBlank()) {
                 val text = if (CollectiveSettings.getInstance().followApp && DesktopLink.appDown) {
                     I18n.message("panel.app_down")
@@ -619,6 +623,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         uiConn = conn
         link = Link.UNKNOWN
         knowledge = null
+        // the shared button may wait for an action of the old connection (it never reports back now)
+        setupButton.isEnabled = true
         updatingPicker = true
         try {
             pickerModel.removeAllElements()
@@ -698,16 +704,16 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         val scope = ProjectScopes.getInstance(project).current(c.gen) as? Scope.Bound ?: return
         val state = KnowledgeState.getInstance(project)
         val now = System.currentTimeMillis()
-        if (!state.due(scope.project.id, now)) return
+        if (!state.due(scope.project.id, c.gen, now)) return
         try {
             val k = api.knowledge(scope.project.id)
-            state.loaded(k, now)
+            state.loaded(k, c.gen, now)
             uiLive(gen, c) {
                 knowledge = k
                 renderScope()
             }
         } catch (e: CollectiveApiException) {
-            state.failed(scope.project.id, now)
+            state.failed(scope.project.id, c.gen, now)
         }
     }
 
@@ -780,19 +786,28 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         val conn = uiConn
         setupButton.isEnabled = false
         ApplicationManager.getApplication().executeOnPooledThread {
+            // every exit gives the button back: a stale connection too (review of PR #8)
+            var stale = false
             val failure = try {
                 val c = CollectiveConnection.read()
-                if (c.gen != conn) return@executeOnPooledThread
-                CollectiveApi(c.url, c.token).collectKnowledge(scope.project.id)
-                null
+                if (c.gen != conn) {
+                    stale = true
+                    null
+                } else {
+                    CollectiveApi(c.url, c.token).collectKnowledge(scope.project.id)
+                    null
+                }
             } catch (e: CollectiveApiException) {
                 e.message
             } catch (e: CredentialReadFailed) {
                 I18n.message("error.token_read", e.message)
+            } catch (e: RuntimeException) {
+                I18n.message("error.unexpected_with", e.javaClass.simpleName)
             }
             KnowledgeState.getInstance(project).invalidate()
             ui {
                 setupButton.isEnabled = true
+                if (stale) return@ui
                 if (failure != null) {
                     actionStatus.error(failure)
                     renderAction()

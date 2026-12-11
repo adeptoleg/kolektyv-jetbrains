@@ -142,18 +142,19 @@ class KnowledgeBanner : EditorNotificationProvider {
  */
 @Service(Service.Level.PROJECT)
 class KnowledgeState {
-    @Volatile private var projectId: String? = null
+    /** «<connection generation>:<project id>» of the last answer: a new connection (or server) asks at once. */
+    @Volatile private var key: String? = null
     @Volatile private var nextAt = 0L
 
-    fun due(projectId: String, now: Long): Boolean = projectId != this.projectId || now >= nextAt
+    fun due(projectId: String, gen: Long, now: Long): Boolean = "$gen:$projectId" != key || now >= nextAt
 
-    fun loaded(k: Knowledge, now: Long) {
-        projectId = k.projectId
+    fun loaded(k: Knowledge, gen: Long, now: Long) {
+        key = "$gen:${k.projectId}"
         nextAt = now + KnowledgeRules.pollMs(k.state)
     }
 
-    fun failed(projectId: String, now: Long) {
-        this.projectId = projectId
+    fun failed(projectId: String, gen: Long, now: Long) {
+        key = "$gen:$projectId"
         nextAt = now + KnowledgeRules.RETRY_MS
     }
 

@@ -46,13 +46,15 @@ class KnowledgeTest {
     @Test
     fun knowledgeStateAsksAgainWhenDueOrForAnotherProject() {
         val s = KnowledgeState()
-        assertTrue(s.due("p", 0))
-        s.loaded(Knowledge("p", "ready", emptyList(), emptyList(), false), 1_000)
-        assertFalse(s.due("p", 2_000))
-        assertTrue("another project at once", s.due("q", 2_000))
-        assertTrue(s.due("p", 1_000 + KnowledgeRules.pollMs("ready")))
+        assertTrue(s.due("p", 1, 0))
+        s.loaded(Knowledge("p", "ready", emptyList(), emptyList(), false), 1, 1_000)
+        assertFalse(s.due("p", 1, 2_000))
+        assertTrue("another project at once", s.due("q", 1, 2_000))
+        // review of PR #8: a new connection (another server, the same project id) asks at once, not in 5 minutes
+        assertTrue("another connection at once", s.due("p", 2, 2_000))
+        assertTrue(s.due("p", 1, 1_000 + KnowledgeRules.pollMs("ready")))
         s.invalidate()
-        assertTrue("after a decision at once", s.due("p", 2_000))
+        assertTrue("after a decision at once", s.due("p", 1, 2_000))
     }
 
     @Test
