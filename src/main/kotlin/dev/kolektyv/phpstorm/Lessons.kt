@@ -159,12 +159,29 @@ class LessonState {
 object MarkdownText {
     /** A fenced block longer than any run of backticks in [text]: the text cannot close it. */
     fun fenced(text: String): String {
-        val longest = Regex("`+").findAll(text).maxOfOrNull { it.value.length } ?: 0
+        val shown = visible(text.trimEnd())
+        val longest = Regex("`+").findAll(shown).maxOfOrNull { it.value.length } ?: 0
         val fence = "`".repeat(maxOf(3, longest + 1))
-        return fence + "text\n" + text.trimEnd() + "\n" + fence + "\n"
+        return fence + "text\n" + shown + "\n" + fence + "\n"
+    }
+
+    /**
+     * Invisible characters made visible as «⟦U+XXXX⟧»: format characters (Cf — zero-width, bidi controls, the Unicode
+     * tag block U+E0000–E007F that models read as text) and control characters other than a line break and a tab. A
+     * model still reads them, so the human must see them too (security review of PR #9).
+     */
+    fun visible(text: String): String = buildString {
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val hidden = Character.getType(cp) == Character.FORMAT.toInt() || cp in 0xE0000..0xE007F ||
+                (Character.isISOControl(cp) && cp != '\n'.code && cp != '\t'.code)
+            if (hidden) append("⟦U+").append(Integer.toHexString(cp).uppercase().padStart(4, '0')).append("⟧") else appendCodePoint(cp)
+            i += Character.charCount(cp)
+        }
     }
 
     /** One line of plain text: Markdown and HTML characters escaped, line breaks become spaces. */
     fun line(text: String): String =
-        text.replace(Regex("\\s+"), " ").trim().replace(Regex("""([\\`*_{}\[\]()#+\-.!|<>~&])"""), "\\\\$1")
+        visible(text).replace(Regex("\\s+"), " ").trim().replace(Regex("""([\\`*_{}\[\]()#+\-.!|<>~&])"""), "\\\\$1")
 }

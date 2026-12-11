@@ -66,5 +66,10 @@ class RolesLessonsTest {
         assertEquals("\\<b\\> \\# x", MarkdownText.line("<b>\n# x"))
         val k = KnowledgeFiles.text(KnowledgeDoc(1, "models", 1, "draft", "<!-- hidden -->rule", null))
         assertEquals("```text\n<!-- hidden -->rule\n```\n", k)
+        // invisible characters a model still reads: tag characters, zero-width space, bidi override, a control
+        val sneaky = "ok" + String(Character.toChars(0xE0061)) + "\u200B\u202E\u0007\tend"
+        assertEquals("ok⟦U+E0061⟧⟦U+200B⟧⟦U+202E⟧⟦U+0007⟧\tend", MarkdownText.visible(sneaky))
+        assertTrue(MarkdownText.fenced(sneaky).contains("⟦U+E0061⟧"))
+        assertTrue(MarkdownText.line("a\u200Bb").contains("200B"))   // escaped for Markdown, still visible
     }
 }
