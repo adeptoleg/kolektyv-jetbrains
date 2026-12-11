@@ -148,6 +148,19 @@ class TaskTabsTest {
     }
 
     @Test
+    fun setupButtonsThatWrapKeepTheirHeight() {
+        // review of PR #7: in a narrow window FlowLayout wrapped the second button but reported one row
+        System.setProperty("java.awt.headless", "true")
+        val a = javax.swing.JButton("Add this folder as a project")
+        val b = javax.swing.JButton("Change…")
+        val row = SetupRow.buttons(a, b)
+        val one = row.preferredSize.height
+        row.setSize(a.preferredSize.width + 10, one)
+        row.doLayout()
+        assertTrue("wrapped row height ${row.preferredSize.height} > $one", row.preferredSize.height >= one + b.preferredSize.height)
+    }
+
+    @Test
     fun aTokenTheServerRefusesIsNoConnection() {
         // review of PR #6: a token alone is not a connection — a refused one or no answer keeps the way to fix it
         val bound = Scope.Bound(p("a", "/w/a"), chosen = false)
