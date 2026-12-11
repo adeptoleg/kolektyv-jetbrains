@@ -70,6 +70,12 @@ class RolesLessonsTest {
         val sneaky = "ok" + String(Character.toChars(0xE0061)) + "\u200B\u202E\u0007\tend"
         assertEquals("ok⟦U+E0061⟧⟦U+200B⟧⟦U+202E⟧⟦U+0007⟧\tend", MarkdownText.visible(sneaky))
         assertTrue(MarkdownText.fenced(sneaky).contains("⟦U+E0061⟧"))
+        // deny by default: variation selector, private use, Hangul filler, blank Braille, no-break space, line separator
+        for (cp in listOf(0xFE0F, 0xE0101, 0xE000, 0x3164, 0x2800, 0x00A0, 0x2028)) {
+            assertTrue("U+%04X".format(cp), MarkdownText.hidden(cp))
+        }
+        // ordinary text of any language stays as is
+        assertEquals("Тест ünï 漢字 ‘x’ — ok", MarkdownText.visible("Тест ünï 漢字 ‘x’ — ok"))
         assertTrue(MarkdownText.line("a\u200Bb").contains("200B"))   // escaped for Markdown, still visible
     }
 }

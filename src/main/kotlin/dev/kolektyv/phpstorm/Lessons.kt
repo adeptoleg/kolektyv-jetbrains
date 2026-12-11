@@ -174,11 +174,28 @@ object MarkdownText {
         var i = 0
         while (i < text.length) {
             val cp = text.codePointAt(i)
-            val hidden = Character.getType(cp) == Character.FORMAT.toInt() || cp in 0xE0000..0xE007F ||
-                (Character.isISOControl(cp) && cp != '\n'.code && cp != '\t'.code)
-            if (hidden) append("⟦U+").append(Integer.toHexString(cp).uppercase().padStart(4, '0')).append("⟧") else appendCodePoint(cp)
+            if (hidden(cp)) append("⟦U+").append(Integer.toHexString(cp).uppercase().padStart(4, '0')).append("⟧") else appendCodePoint(cp)
             i += Character.charCount(cp)
         }
+    }
+
+    private val HIDDEN_TYPES = setOf(
+        Character.FORMAT, Character.CONTROL, Character.PRIVATE_USE, Character.UNASSIGNED, Character.SURROGATE,
+        Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR,
+    ).map { it.toInt() }.toSet()
+
+    /**
+     * Pure: a character the human does not see (or sees as something else) — denied by category (format, control,
+     * private use, unassigned, surrogate, line / paragraph separators), spaces other than the ASCII one, variation
+     * selectors, the whole plane-14 block, Hangul fillers and the blank Braille pattern; a line break and a tab stay.
+     */
+    fun hidden(cp: Int): Boolean = when {
+        cp == '\n'.code || cp == '\t'.code -> false
+        Character.getType(cp) in HIDDEN_TYPES -> true
+        Character.getType(cp) == Character.SPACE_SEPARATOR.toInt() -> cp != ' '.code
+        cp in 0xFE00..0xFE0F || cp in 0xE0000..0xE0FFF -> true
+        cp == 0x115F || cp == 0x1160 || cp == 0x3164 || cp == 0xFFA0 || cp == 0x2800 -> true
+        else -> false
     }
 
     /** One line of plain text: Markdown and HTML characters escaped, line breaks become spaces. */
