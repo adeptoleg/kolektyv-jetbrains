@@ -63,12 +63,15 @@ object LessonFiles {
 
     val REF: Key<Ref> = Key.create("kolektyv.lesson")
 
-    /** Pure: what the file shows — the title, the scope, why the model wrote it, the body. */
+    /**
+     * Pure: what the file shows. Model text goes in fenced blocks, verbatim: the Markdown preview hides HTML comments
+     * and tags, and the body goes into prompts as written — the human approves exactly what the role will read.
+     */
     fun text(l: Lesson): String = buildString {
-        append("# ").append(l.title.ifBlank { l.name }.trim()).append("\n\n")
-        append("`").append(l.name).append("` v").append(l.version).append(" · ").append(l.scope).append("\n\n")
-        if (l.reason.isNotBlank()) append("> ").append(l.reason.trim().replace("\n", "\n> ")).append("\n\n")
-        append(l.body.trimEnd()).append("\n")
+        append("# ").append(MarkdownText.line(l.title.ifBlank { l.name })).append("\n\n")
+        append(MarkdownText.line("${l.name} v${l.version} · ${l.scope}")).append("\n\n")
+        if (l.reason.isNotBlank()) append(MarkdownText.fenced(l.reason)).append("\n")
+        append(MarkdownText.fenced(l.body))
     }
 
     /** Pure: the tab name; no path separators (the name comes from the server). */
@@ -150,4 +153,18 @@ class LessonState {
     companion object {
         fun getInstance(project: Project): LessonState = project.getService(LessonState::class.java)
     }
+}
+
+/** Model text in a Markdown file shown as written (no hidden HTML, no spoofed formatting). */
+object MarkdownText {
+    /** A fenced block longer than any run of backticks in [text]: the text cannot close it. */
+    fun fenced(text: String): String {
+        val longest = Regex("`+").findAll(text).maxOfOrNull { it.value.length } ?: 0
+        val fence = "`".repeat(maxOf(3, longest + 1))
+        return fence + "text\n" + text.trimEnd() + "\n" + fence + "\n"
+    }
+
+    /** One line of plain text: Markdown and HTML characters escaped, line breaks become spaces. */
+    fun line(text: String): String =
+        text.replace(Regex("\\s+"), " ").trim().replace(Regex("""([\\`*_{}\[\]()#+\-.!|<>~&])"""), "\\\\$1")
 }

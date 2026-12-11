@@ -61,7 +61,7 @@ class KnowledgeTest {
     fun aDocumentOpensAsMarkdownWithItsDiagram() {
         val k = KnowledgeJson.parse("p1", json)
         assertEquals("# Що це\nДемо\n\n```mermaid\nflowchart LR\n a-->b\n```\n", KnowledgeFiles.text(k.drafts[0]))
-        assertEquals("Purpose: demo.\n", KnowledgeFiles.text(k.drafts[1]))
+        assertEquals("```text\nPurpose: demo.\n```\n", KnowledgeFiles.text(k.drafts[1]))   // for models: verbatim
         val name = KnowledgeFiles.name("a/b:c<script>", k.drafts[0])
         assertTrue(name, name.endsWith(".md"))
         assertFalse("no path separators from the server name: $name", name.contains('/') || name.contains('\\') || name.contains(':'))
