@@ -229,8 +229,13 @@ object Setup {
         Link.NO_TOKEN, Link.REJECTED -> if (appFound) SetupStep.CONNECT_APP else SetupStep.OPEN_SETTINGS
         Link.UNREACHABLE -> SetupStep.OPEN_SETTINGS
         Link.OK -> if (scope == Scope.Unbound) SetupStep.ADD_FOLDER else SetupStep.NONE
-        Link.UNKNOWN -> SetupStep.NONE
+        // a scope of this connection means the server already answered its project list (the roster poll may be
+        // first): the folder can be added without waiting for the task list
+        Link.UNKNOWN -> if (scope == Scope.Unbound) SetupStep.ADD_FOLDER else SetupStep.NONE
     }
+
+    /** «Змінити…» (choose another project) needs the project list of this connection: a list or a scope proves it. */
+    fun canChooseScope(link: Link, scope: Scope?): Boolean = link == Link.OK || (link == Link.UNKNOWN && scope != null)
 
     /**
      * The link after a failed task list: 401/403 — the token was refused; 0 — no answer; any other error (5xx…) says
@@ -241,4 +246,11 @@ object Setup {
         0 -> Link.UNREACHABLE
         else -> previous
     }
+}
+
+/** The buttons under the setup line of the panel. */
+object SetupRow {
+    /** In a narrow window a button goes to the next row and the preferred height counts that row (WrapLayout). */
+    fun buttons(vararg b: javax.swing.JComponent): javax.swing.JPanel =
+        javax.swing.JPanel(com.intellij.util.ui.WrapLayout(java.awt.FlowLayout.LEFT, 4, 2)).apply { b.forEach { add(it) } }
 }

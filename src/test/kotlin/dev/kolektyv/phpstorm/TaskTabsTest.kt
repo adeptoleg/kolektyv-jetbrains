@@ -138,6 +138,26 @@ class TaskTabsTest {
         assertEquals(SetupStep.NONE, Setup.step(Link.OK, appFound = false, scope = Scope.All))
         // not known yet (a token, no answer yet): nothing to ask
         assertEquals(SetupStep.NONE, Setup.step(Link.UNKNOWN, appFound = true, scope = null))
+        assertFalse(Setup.canChooseScope(Link.UNKNOWN, null))
+        // the roster poll resolved the scope before the first task list: «Додати» at once (human check of 0.5.25)
+        assertEquals(SetupStep.ADD_FOLDER, Setup.step(Link.UNKNOWN, appFound = false, scope = Scope.Unbound))
+        assertTrue(Setup.canChooseScope(Link.UNKNOWN, Scope.Unbound))
+        // a refused token wins over a scope of the same connection
+        assertEquals(SetupStep.OPEN_SETTINGS, Setup.step(Link.REJECTED, appFound = false, scope = Scope.Unbound))
+        assertFalse(Setup.canChooseScope(Link.REJECTED, Scope.Unbound))
+    }
+
+    @Test
+    fun setupButtonsThatWrapKeepTheirHeight() {
+        // review of PR #7: in a narrow window FlowLayout wrapped the second button but reported one row
+        System.setProperty("java.awt.headless", "true")
+        val a = javax.swing.JButton("Add this folder as a project")
+        val b = javax.swing.JButton("Change…")
+        val row = SetupRow.buttons(a, b)
+        val one = row.preferredSize.height
+        row.setSize(a.preferredSize.width + 10, one)
+        row.doLayout()
+        assertTrue("wrapped row height ${row.preferredSize.height} > $one", row.preferredSize.height >= one + b.preferredSize.height)
     }
 
     @Test

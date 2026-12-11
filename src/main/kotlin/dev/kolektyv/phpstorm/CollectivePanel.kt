@@ -119,7 +119,16 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private val pickerOverrides = PickerOverrides()
     private val statusLine = JBLabel()
     /** The Collective project of this IDE project ([ProjectScopes]) and the button to change it. */
-    private val scopeLabel = JBLabel()
+    /** Plain text that wraps to the panel width (no HTML: a project name from the server stays text). */
+    private val scopeLabel = javax.swing.JTextArea().apply {
+        isEditable = false
+        isFocusable = false
+        lineWrap = true
+        wrapStyleWord = true
+        isOpaque = false
+        border = JBUI.Borders.empty()
+        font = JBUI.Fonts.label()
+    }
     private val scopeChange = JButton(I18n.message("scope.change"))
     /** The first thing to do ([Setup]): connect, open the settings or add the folder; hidden when nothing is missing. */
     private val setupButton = JButton()
@@ -181,12 +190,14 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         }
         scopeChange.addActionListener { ScopeChooser.show(project, scopeChange) }
         setupButton.addActionListener { onSetup() }
-        val scopeRow = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
-            add(scopeLabel, BorderLayout.CENTER)
-            add(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(4), 0)).apply {
-                add(setupButton)
-                add(scopeChange)
-            }, BorderLayout.EAST)
+        // the text on its own line (it wraps to the panel width), the buttons under it: side by side the text of a
+        // narrow tool window was squeezed into a column of single words
+        val scopeRow = JPanel(BorderLayout(0, JBUI.scale(2))).apply {
+            add(scopeLabel, BorderLayout.NORTH)
+            // WrapLayout: in a narrow window the second button goes to the next row and the height counts it
+            // (FlowLayout wrapped it but reported one row, so the row was cut off — review of PR #7)
+            add(SetupRow.buttons(setupButton, scopeChange), BorderLayout.CENTER)
+            border = JBUI.Borders.emptyBottom(4)
         }
         val top = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
             add(scopeRow, BorderLayout.NORTH)
@@ -707,7 +718,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 Scope.Unbound -> I18n.message("scope.unbound")
             }
         }
-        scopeLabel.text = "<html>" + PathLinks.escape(text) + "</html>"
+        scopeLabel.text = text
         scopeLabel.foreground = if (step == SetupStep.NONE) UIUtil.getContextHelpForeground() else JBColor.RED
         setupButton.text = when (step) {
             SetupStep.CONNECT_APP -> I18n.message("app.connect")
@@ -717,7 +728,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         }
         setupButton.isVisible = step != SetupStep.NONE
         setupButton.putClientProperty(SETUP_STEP, step)
-        scopeChange.isVisible = link == Link.OK
+        scopeChange.isVisible = Setup.canChooseScope(link, scope)
     }
 
     private fun onSetup() {
