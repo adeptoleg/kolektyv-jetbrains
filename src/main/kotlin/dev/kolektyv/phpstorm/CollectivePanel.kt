@@ -104,6 +104,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private var pendingFeedSel = -1L
     /** Polling status of the card thread, of the selected card thread and of the feed thread; shown in [statusLine]. */
     private var cardsStatus: String? = null
+    /** Why the lesson drafts could not be read (shown in the status line; the task list may still work). */
+    private var lessonsStatus: String? = null
     private var selectedStatus: String? = null
     private var feedStatus: String? = null
     /** Result of the last user action; separate from the polling status (see [ActionStatus]). */
@@ -136,6 +138,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private var link = Link.UNKNOWN
     /** EDT: what the Collective knows about the bound project (null — not asked yet for this connection). */
     private var knowledge: Knowledge? = null
+    /** Lesson drafts waiting for the user (EDT). */
+    private var lessons: List<Lesson> = emptyList()
+    private val lessonsButton = JButton()
     private var appFound = false
     private val openTab = JButton(I18n.message("tab.open"))
     private val header = JBLabel()
@@ -192,13 +197,15 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         }
         scopeChange.addActionListener { ScopeChooser.show(project, scopeChange) }
         setupButton.addActionListener { onSetup() }
+        lessonsButton.isVisible = false
+        lessonsButton.addActionListener { openLessons() }
         // the text on its own line (it wraps to the panel width), the buttons under it: side by side the text of a
         // narrow tool window was squeezed into a column of single words
         val scopeRow = JPanel(BorderLayout(0, JBUI.scale(2))).apply {
             add(scopeLabel, BorderLayout.NORTH)
             // WrapLayout: in a narrow window the second button goes to the next row and the height counts it
             // (FlowLayout wrapped it but reported one row, so the row was cut off — review of PR #7)
-            add(SetupRow.buttons(setupButton, scopeChange), BorderLayout.CENTER)
+            add(SetupRow.buttons(setupButton, scopeChange, lessonsButton), BorderLayout.CENTER)
             border = JBUI.Borders.emptyBottom(4)
         }
         val top = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
@@ -419,7 +426,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             val plan = poller.plan(gen, PollMode.WINDOW, null, cardThreadFree = true, feedThreadFree = false)
             // knowledge has its own pace (10 s while collected, at once after a decision): not only with the task list
             if (!plan.taskList && !plan.activeCards) {
-                if (!c.token.isNullOrBlank()) loadKnowledge(CollectiveApi(c.url, c.token), c, gen)
+                if (!c.token.isNullOrBlank()) {
+                    val api = CollectiveApi(c.url, c.token)
+                    loadKnowledge(api, c, gen)
+                    loadLessons(api, c, gen)
+                }
                 return
             }
             if (c.token.isNullOrBlank()) {
@@ -446,6 +457,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                         setLink(Link.OK, false)
                     }
                     loadKnowledge(api, c, gen)
+                    loadLessons(api, c, gen)
                 } catch (e: PollStopped) {
                     throw e
                 } catch (e: CredentialReadFailed) {
@@ -623,6 +635,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         uiConn = conn
         link = Link.UNKNOWN
         knowledge = null
+        lessons = emptyList()
+        lessonsStatus = null
         // the shared button may wait for an action of the old connection (it never reports back now)
         setupButton.isEnabled = true
         updatingPicker = true
@@ -692,7 +706,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     }
 
     private fun renderStatus() {
-        val text = listOfNotNull(cardsStatus, selectedStatus, feedStatus).joinToString(" · ")
+        val text = listOfNotNull(cardsStatus, selectedStatus, feedStatus, lessonsStatus).joinToString(" · ")
         if (statusLine.text != text) statusLine.text = text
     }
 
@@ -714,6 +728,47 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             }
         } catch (e: CollectiveApiException) {
             state.failed(scope.project.id, c.gen, now)
+        }
+    }
+
+    /** Card thread: the lesson drafts waiting for the user, when [LessonState] says it is due; a failure waits a minute. */
+    private fun loadLessons(api: CollectiveApi, c: Connection, gen: Long) {
+        val state = LessonState.getInstance(project)
+        val now = System.currentTimeMillis()
+        if (!state.due(c.gen, now)) return
+        state.checked(c.gen, now)
+        // a refusal or a broken answer is said in the status line (review of PR #9): otherwise «no button» looks
+        // like «nothing to review»; the stale list goes away
+        val (mine, failure) = try {
+            LessonRules.forHuman(api.lessons()) to null
+        } catch (e: CollectiveApiException) {
+            emptyList<Lesson>() to I18n.message("lessons.error", e.message)
+        } catch (e: PollStopped) {
+            throw e
+        } catch (e: CredentialReadFailed) {
+            throw e
+        } catch (e: RuntimeException) {
+            emptyList<Lesson>() to I18n.message("lessons.error", I18n.message("error.unexpected_with", e.javaClass.simpleName))
+        }
+        uiLive(gen, c) {
+            lessons = mine
+            lessonsStatus = failure
+            renderStatus()
+            renderScope()
+        }
+    }
+
+    /** EDT: opens the lessons waiting for the user, each with «Схвалити» / «Відхилити». */
+    private fun openLessons() {
+        val list = lessons.takeIf { it.isNotEmpty() } ?: return
+        val conn = uiConn
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val url = try {
+                CollectiveConnection.read().takeIf { it.gen == conn }?.url
+            } catch (_: RuntimeException) {
+                null
+            } ?: return@executeOnPooledThread
+            ui { if (uiConn == conn) LessonFiles.open(project, url, list) }
         }
     }
 
@@ -773,6 +828,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         setupButton.isVisible = step != SetupStep.NONE
         setupButton.putClientProperty(SETUP_STEP, step)
         scopeChange.isVisible = Setup.canChooseScope(link, scope)
+        lessonsButton.text = I18n.message("lessons.button", lessons.size)
+        lessonsButton.isVisible = link == Link.OK && lessons.isNotEmpty()
     }
 
     /** EDT: «Зібрати знання» — after the user agreed to a model session (it costs money), the documenter starts. */

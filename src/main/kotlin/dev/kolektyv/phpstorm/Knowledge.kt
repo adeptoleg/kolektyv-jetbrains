@@ -66,6 +66,8 @@ object KnowledgeFiles {
 
     /** Pure: the text of the file — the body, then the diagram of modules as a Mermaid block. */
     fun text(doc: KnowledgeDoc): String {
+        // the description for models goes into prompts as written: shown verbatim (the preview hides HTML comments)
+        if (doc.audience == "models") return MarkdownText.fenced(doc.body) + (doc.diagram?.let { "\n" + MarkdownText.fenced(it) } ?: "")
         val body = doc.body.trimEnd()
         val diagram = doc.diagram ?: return body + "\n"
         return body + "\n\n```mermaid\n" + diagram.trimEnd() + "\n```\n"

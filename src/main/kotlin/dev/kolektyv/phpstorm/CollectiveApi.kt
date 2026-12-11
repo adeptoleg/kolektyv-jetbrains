@@ -115,6 +115,22 @@ class CollectiveApi(
         post("/api/v1/projects/${seg(projectId)}/knowledge/$docId/decision", mapOf("decision" to decision), OK)
     }
 
+    /** `GET /api/v1/tasks/{id}/roles`: who occupies each role of the task and from where. */
+    fun roles(taskId: String): TaskRoles = RolesJson.parse(get("/api/v1/tasks/${seg(taskId)}/roles"))
+
+    /** `POST /api/v1/tasks/{id}/roles`: a new occupant of [role] (for the task, or for its project); 409 — a rule. */
+    fun assignRole(taskId: String, role: String, occupant: String, wholeProject: Boolean): TaskRoles = RolesJson.parse(
+        post("/api/v1/tasks/${seg(taskId)}/roles", mapOf("role" to role, "occupant" to occupant, "project" to if (wholeProject) "1" else "0"), OK),
+    )
+
+    /** `GET /api/v1/skills`: lesson drafts the user may decide. */
+    fun lessons(): List<Lesson> = LessonJson.parse(get("/api/v1/skills"))
+
+    /** `POST /api/v1/skill-versions/{id}/decision`: promote | reject a lesson draft. */
+    fun decideLesson(versionId: Long, decision: String) {
+        post("/api/v1/skill-versions/$versionId/decision", mapOf("decision" to decision), OK)
+    }
+
     fun task(id: String): TaskCard = CollectiveJson.parseTaskCard(get("/api/v1/tasks/${seg(id)}"))
 
     fun events(taskId: String, after: Long?, limit: Int = FEED_PAGE_LIMIT): FeedPage = CollectiveJson.parseFeedPage(
