@@ -69,6 +69,12 @@ class RolesLessonsTest {
         assertTrue(LessonFiles.text(all[1]).contains("theirs v1 · project · kredenc"))
         assertEquals("http://h/api/v1/skills?project=01calc", CollectiveApi.buildUrl("http://h", "/api/v1/skills", mapOf("project" to "01calc")))
 
+        assertFalse(LessonRules.unfiltered(all, "01calc"))
+        // review of PR #10: a server before kolektyv#71 does not say the project — the user is told
+        val old = LessonJson.parse("""{"data":[{"version_id":4,"name":"x","version":1,"status":"draft","scope":"project","title":"X","body":"b","reason":"","awaiting":"human"}]}""")
+        assertTrue(LessonRules.unfiltered(old, "01calc"))
+        assertFalse("all projects — nothing to filter", LessonRules.unfiltered(old, null))
+
         // the binding changed — the list is asked again at once, not after a minute
         val state = LessonState()
         state.checked(5, "01kred", 1_000)

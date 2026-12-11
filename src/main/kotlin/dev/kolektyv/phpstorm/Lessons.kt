@@ -35,6 +35,8 @@ data class Lesson(
     /** The project the lesson belongs to; null — a lesson of the user or a global one (or a server before `project`). */
     val projectId: String? = null,
     val projectName: String? = null,
+    /** The server said the project (`project`, even null): false — a server before kolektyv#71 that cannot filter. */
+    val projectKnown: Boolean = true,
 )
 
 object LessonJson {
@@ -48,6 +50,7 @@ object LessonJson {
                 it.strOrNull("curator_reason")?.takeIf { r -> r.isNotBlank() },
                 it.objOrNull("project")?.strOrNull("id")?.takeIf { id -> id.isNotBlank() },
                 it.objOrNull("project")?.strOrNull("name")?.takeIf { n -> n.isNotBlank() },
+                it.has("project"),
             )
         }.filter { it.versionId > 0 }
 }
@@ -64,6 +67,12 @@ object LessonRules {
      * no project (the server filters with `?project=` too; a lesson of another project never shows here — calculacore
      * showed four kredenc drafts, 2026-12-11). null — every project («all projects» or no binding).
      */
+    /**
+     * Pure: the server does not say the project of a lesson (before kolektyv#71), so in a bound project lessons of
+     * other projects can show — the user is told (review of PR #10).
+     */
+    fun unfiltered(all: List<Lesson>, projectId: String?): Boolean = projectId != null && all.any { !it.projectKnown }
+
     fun forHuman(all: List<Lesson>, projectId: String? = null): List<Lesson> = all.filter {
         it.status == "draft" && it.awaiting == "human" && (projectId == null || it.projectId == null || it.projectId == projectId)
     }

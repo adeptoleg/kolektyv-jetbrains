@@ -741,7 +741,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         // a refusal or a broken answer is said in the status line (review of PR #9): otherwise «no button» looks
         // like «nothing to review»; the stale list goes away
         val (mine, failure) = try {
-            LessonRules.forHuman(api.lessons(bound), bound) to null
+            api.lessons(bound).let { all ->
+                LessonRules.forHuman(all, bound) to (if (LessonRules.unfiltered(all, bound)) I18n.message("lessons.no_project_filter") else null)
+            }
         } catch (e: CollectiveApiException) {
             emptyList<Lesson>() to I18n.message("lessons.error", e.message)
         } catch (e: PollStopped) {
