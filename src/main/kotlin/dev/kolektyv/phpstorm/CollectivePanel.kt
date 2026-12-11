@@ -135,6 +135,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private val setupButton = JButton()
     /** EDT: the link as the last task list saw it ([Setup]); [appFound] — the Kolektyv app runs on this computer. */
     private var link = Link.UNKNOWN
+    /** EDT: what the Collective knows about the bound project (null — not asked yet for this connection). */
+    private var knowledge: Knowledge? = null
     private var appFound = false
     private val openTab = JButton(I18n.message("tab.open"))
     private val header = JBLabel()
@@ -442,6 +444,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                         setPickerEntries(entries)
                         setLink(Link.OK, false)
                     }
+                    loadKnowledge(api, c, gen)
                 } catch (e: PollStopped) {
                     throw e
                 } catch (e: CredentialReadFailed) {
@@ -618,6 +621,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         if (conn <= uiConn) return
         uiConn = conn
         link = Link.UNKNOWN
+        knowledge = null
         updatingPicker = true
         try {
             pickerModel.removeAllElements()
@@ -689,6 +693,27 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         if (statusLine.text != text) statusLine.text = text
     }
 
+    /**
+     * Card thread: what the Collective knows about the bound project, when [KnowledgeState] says it is due. A failure
+     * only waits for the next try: the task list already shows the connection state.
+     */
+    private fun loadKnowledge(api: CollectiveApi, c: Connection, gen: Long) {
+        val scope = ProjectScopes.getInstance(project).current(c.gen) as? Scope.Bound ?: return
+        val state = KnowledgeState.getInstance(project)
+        val now = System.currentTimeMillis()
+        if (!state.due(scope.project.id, now)) return
+        try {
+            val k = api.knowledge(scope.project.id)
+            state.loaded(k, now)
+            uiLive(gen, c) {
+                knowledge = k
+                renderScope()
+            }
+        } catch (e: CollectiveApiException) {
+            state.failed(scope.project.id, now)
+        }
+    }
+
     /** Card thread: does the Kolektyv app run here (its connect file is there)? A file read, never on the EDT. */
     private fun appRunsHere(): Boolean = try {
         DesktopLink.discover() != null
@@ -708,8 +733,14 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
      */
     private fun renderScope() {
         val scope = ProjectScopes.getInstance(project).current(uiConn)
-        val step = Setup.step(link, appFound, scope)
+        val known = knowledge?.takeIf { scope is Scope.Bound && it.projectId == scope.project.id }
+        val step = Setup.step(link, appFound, scope).let { if (it == SetupStep.NONE && scope is Scope.Bound) KnowledgeRules.step(known) else it }
+        val name = (scope as? Scope.Bound)?.project?.name ?: ""
         val text = when {
+            step == SetupStep.COLLECT_KNOWLEDGE && known?.failed == true -> I18n.message("knowledge.failed", name)
+            step == SetupStep.COLLECT_KNOWLEDGE -> I18n.message("knowledge.none", name)
+            step == SetupStep.REVIEW_DRAFTS -> I18n.message("knowledge.drafts", name)
+            known?.state == "collecting" -> I18n.message("knowledge.collecting", name)
             link == Link.REJECTED -> I18n.message(if (appFound) "setup.rejected_app" else "setup.rejected")
             link == Link.UNREACHABLE -> I18n.message("setup.unreachable")
             step == SetupStep.CONNECT_APP -> I18n.message("setup.app_found")
@@ -722,16 +753,77 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             }
         }
         scopeLabel.text = text
-        scopeLabel.foreground = if (step == SetupStep.NONE) UIUtil.getContextHelpForeground() else JBColor.RED
+        scopeLabel.foreground = when (step) {
+            SetupStep.CONNECT_APP, SetupStep.OPEN_SETTINGS, SetupStep.ADD_FOLDER -> JBColor.RED
+            SetupStep.COLLECT_KNOWLEDGE, SetupStep.REVIEW_DRAFTS -> UIUtil.getLabelForeground()
+            else -> UIUtil.getContextHelpForeground()
+        }
         setupButton.text = when (step) {
             SetupStep.CONNECT_APP -> I18n.message("app.connect")
             SetupStep.OPEN_SETTINGS -> I18n.message("setup.settings")
             SetupStep.ADD_FOLDER -> I18n.message("scope.add")
+            SetupStep.COLLECT_KNOWLEDGE -> I18n.message("knowledge.collect")
+            SetupStep.REVIEW_DRAFTS -> I18n.message("knowledge.review")
+            SetupStep.OPEN_KNOWLEDGE -> I18n.message("knowledge.open")
             SetupStep.NONE -> ""
         }
         setupButton.isVisible = step != SetupStep.NONE
         setupButton.putClientProperty(SETUP_STEP, step)
         scopeChange.isVisible = Setup.canChooseScope(link, scope)
+    }
+
+    /** EDT: «Зібрати знання» — after the user agreed to a model session (it costs money), the documenter starts. */
+    private fun collectKnowledge() {
+        val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return
+        val ok = com.intellij.openapi.ui.Messages.showOkCancelDialog(
+            project, I18n.message("knowledge.collect_confirm", scope.project.name), I18n.message("knowledge.collect"),
+            I18n.message("knowledge.collect"), com.intellij.openapi.ui.Messages.getCancelButton(), null,
+        ) == com.intellij.openapi.ui.Messages.OK
+        if (!ok) return
+        val conn = uiConn
+        setupButton.isEnabled = false
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val failure = try {
+                val c = CollectiveConnection.read()
+                if (c.gen != conn) return@executeOnPooledThread
+                CollectiveApi(c.url, c.token).collectKnowledge(scope.project.id)
+                null
+            } catch (e: CollectiveApiException) {
+                e.message
+            } catch (e: CredentialReadFailed) {
+                I18n.message("error.token_read", e.message)
+            }
+            KnowledgeState.getInstance(project).invalidate()
+            ui {
+                setupButton.isEnabled = true
+                if (failure != null) {
+                    actionStatus.error(failure)
+                    renderAction()
+                } else if (uiConn == conn) {
+                    knowledge = knowledge?.copy(state = "collecting", failed = false)
+                        ?: Knowledge(scope.project.id, "collecting", emptyList(), emptyList(), false)
+                    renderScope()
+                }
+                pollNow()
+            }
+        }
+    }
+
+    /** EDT: the drafts (to approve) or the approved documents of the bound project, as Markdown files in the editor. */
+    private fun openKnowledge(drafts: Boolean) {
+        val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return
+        val k = knowledge?.takeIf { it.projectId == scope.project.id } ?: return
+        val conn = uiConn
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val url = try {
+                CollectiveConnection.read().takeIf { it.gen == conn }?.url
+            } catch (_: RuntimeException) {
+                null
+            } ?: return@executeOnPooledThread
+            ui {
+                if (uiConn == conn) KnowledgeFiles.open(project, url, k.projectId, scope.project.name, if (drafts) k.drafts else k.active)
+            }
+        }
     }
 
     private fun onSetup() {
@@ -759,6 +851,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             SetupStep.OPEN_SETTINGS ->
                 com.intellij.openapi.options.ShowSettingsUtil.getInstance().showSettingsDialog(project, CollectiveConfigurable::class.java)
             SetupStep.ADD_FOLDER -> ScopeChooser.addFolder(project)
+            SetupStep.COLLECT_KNOWLEDGE -> collectKnowledge()
+            SetupStep.REVIEW_DRAFTS -> openKnowledge(drafts = true)
+            SetupStep.OPEN_KNOWLEDGE -> openKnowledge(drafts = false)
             else -> {}
         }
     }

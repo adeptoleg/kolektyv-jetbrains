@@ -204,6 +204,15 @@ class ProjectScopes(private val project: Project) : PersistentStateComponent<Pro
 
 /** Pure rule of [ProjectScopes]: the saved choice first, then the folder match. */
 object ScopeRules {
+    /** A project whose name or slug is [name] (case and spaces ignored as the server slugs it); null — none. */
+    fun sameName(projects: List<KolektyvProject>, name: String): KolektyvProject? {
+        val slug = slugOf(name)
+        return projects.firstOrNull { it.slug == slug || it.name.equals(name.trim(), ignoreCase = true) }
+    }
+
+    /** Close to Laravel `Str::slug` for Latin names: lower case, runs of other characters → «-». */
+    fun slugOf(name: String): String = name.trim().lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "-").trim('-')
+
     const val ALL = "*"
 
     fun decide(saved: String, projects: List<KolektyvProject>, basePath: String?): Scope {
@@ -215,7 +224,12 @@ object ScopeRules {
 }
 
 /** What the tool window asks the user to do first (the line above the task picker). */
-enum class SetupStep { CONNECT_APP, OPEN_SETTINGS, ADD_FOLDER, NONE }
+enum class SetupStep {
+    CONNECT_APP, OPEN_SETTINGS, ADD_FOLDER,
+    // the folder is a project: what the Collective knows about it ([KnowledgeRules])
+    COLLECT_KNOWLEDGE, REVIEW_DRAFTS, OPEN_KNOWLEDGE,
+    NONE,
+}
 
 /**
  * The state of the link to the server as the last poll saw it. A token alone is not a connection: only a task list the
