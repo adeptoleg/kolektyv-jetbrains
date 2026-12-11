@@ -735,12 +735,13 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private fun loadLessons(api: CollectiveApi, c: Connection, gen: Long) {
         val state = LessonState.getInstance(project)
         val now = System.currentTimeMillis()
-        if (!state.due(c.gen, now)) return
-        state.checked(c.gen, now)
+        val bound = (ProjectScopes.getInstance(project).current(c.gen) as? Scope.Bound)?.project?.id
+        if (!state.due(c.gen, bound, now)) return
+        state.checked(c.gen, bound, now)
         // a refusal or a broken answer is said in the status line (review of PR #9): otherwise «no button» looks
         // like «nothing to review»; the stale list goes away
         val (mine, failure) = try {
-            LessonRules.forHuman(api.lessons()) to null
+            LessonRules.forHuman(api.lessons(bound), bound) to null
         } catch (e: CollectiveApiException) {
             emptyList<Lesson>() to I18n.message("lessons.error", e.message)
         } catch (e: PollStopped) {
