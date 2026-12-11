@@ -101,6 +101,20 @@ class CollectiveApi(
             .firstOrNull() ?: throw CollectiveApiException(201, "bad_response", I18n.message("error.unexpected"))
     }
 
+    /** `GET /api/v1/projects/{id}/knowledge`: what the Collective knows about the project. */
+    fun knowledge(projectId: String): Knowledge =
+        KnowledgeJson.parse(projectId, get("/api/v1/projects/${seg(projectId)}/knowledge"))
+
+    /** `POST /api/v1/projects/{id}/knowledge`: starts the documenter role (a model session); 409 — already collecting. */
+    fun collectKnowledge(projectId: String) {
+        post("/api/v1/projects/${seg(projectId)}/knowledge", emptyMap(), ACCEPTED)
+    }
+
+    /** `POST /api/v1/projects/{id}/knowledge/{doc}/decision`: promote | reject a draft. */
+    fun decideKnowledge(projectId: String, docId: Long, decision: String) {
+        post("/api/v1/projects/${seg(projectId)}/knowledge/$docId/decision", mapOf("decision" to decision), OK)
+    }
+
     fun task(id: String): TaskCard = CollectiveJson.parseTaskCard(get("/api/v1/tasks/${seg(id)}"))
 
     fun events(taskId: String, after: Long?, limit: Int = FEED_PAGE_LIMIT): FeedPage = CollectiveJson.parseFeedPage(
@@ -166,6 +180,7 @@ class CollectiveApi(
         /** Documented success statuses (docs/collective-api.json): GET and decisions/answer 200, message 201. */
         val OK: Set<Int> = setOf(200)
         val CREATED: Set<Int> = setOf(201)
+        val ACCEPTED: Set<Int> = setOf(202)
 
         /** Redirects are never followed: a redirect must not carry the bearer token or fake a success. */
         val REDIRECT_POLICY: HttpClient.Redirect = HttpClient.Redirect.NEVER

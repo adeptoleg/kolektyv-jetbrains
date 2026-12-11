@@ -37,6 +37,7 @@ automatic from the system language or chosen in the settings.</p>
         <virtualFileSystem key="kolektyv" implementationClass="dev.kolektyv.phpstorm.TaskFileSystem"/>
         <fileType name="KolektyvTask" implementationClass="dev.kolektyv.phpstorm.TaskFileType" fieldName="INSTANCE"/>
         <editorTabTitleProvider implementation="dev.kolektyv.phpstorm.TaskTabTitleProvider"/>
+        <editorNotificationProvider implementation="dev.kolektyv.phpstorm.KnowledgeBanner"/>
         <toolWindow id="Kolektyv" anchor="right" factoryClass="dev.kolektyv.phpstorm.CollectiveToolWindowFactory"/>
         <applicationService serviceImplementation="dev.kolektyv.phpstorm.CollectiveSettings"/>
         <applicationConfigurable parentId="tools" id="dev.kolektyv.phpstorm.settings"

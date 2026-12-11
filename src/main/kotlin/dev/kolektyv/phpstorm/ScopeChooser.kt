@@ -93,9 +93,41 @@ object ScopeChooser {
         )?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val app = ApplicationManager.getApplication()
         app.executeOnPooledThread {
-            val failure = try {
+            // a project of the same name on another folder (a clone the Collective works in): ask before a second one
+            val same = try {
                 val now = CollectiveConnection.read()
                 if (now.gen != c.gen) return@executeOnPooledThread
+                ScopeRules.sameName(CollectiveApi(now.url, now.token).projects(), name)
+            } catch (_: RuntimeException) {
+                null
+            }
+            if (same != null) {
+                app.invokeLater({ askExisting(project, c, name, base, same) }, project.disposed)
+                return@executeOnPooledThread
+            }
+            create(project, c, name, base)
+        }
+    }
+
+    /** EDT: «bind this folder to the existing project» or «create a separate one» for [same] of the same name. */
+    private fun askExisting(project: Project, c: Connection, name: String, base: String, same: KolektyvProject) {
+        val answer = Messages.showYesNoCancelDialog(
+            project, I18n.message("scope.exists", same.name, same.repoPath), I18n.message("scope.add"),
+            I18n.message("scope.bind"), I18n.message("scope.create_separate"), Messages.getCancelButton(), null,
+        )
+        when (answer) {
+            Messages.YES -> apply(project, same.slug, c)
+            Messages.NO -> ApplicationManager.getApplication().executeOnPooledThread { create(project, c, name, base) }
+        }
+    }
+
+    /** Pool: `POST /api/v1/projects`, then the folder match picks the new project up. */
+    private fun create(project: Project, c: Connection, name: String, base: String) {
+        val app = ApplicationManager.getApplication()
+        run {
+            val failure = try {
+                val now = CollectiveConnection.read()
+                if (now.gen != c.gen) return
                 CollectiveApi(now.url, now.token).createProject(name, base)
                 null
             } catch (e: CollectiveApiException) {
