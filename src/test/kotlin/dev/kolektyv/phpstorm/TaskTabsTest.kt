@@ -138,6 +138,13 @@ class TaskTabsTest {
         assertEquals(SetupStep.NONE, Setup.step(Link.OK, appFound = false, scope = Scope.All))
         // not known yet (a token, no answer yet): nothing to ask
         assertEquals(SetupStep.NONE, Setup.step(Link.UNKNOWN, appFound = true, scope = null))
+        assertFalse(Setup.canChooseScope(Link.UNKNOWN, null))
+        // the roster poll resolved the scope before the first task list: «Додати» at once (human check of 0.5.25)
+        assertEquals(SetupStep.ADD_FOLDER, Setup.step(Link.UNKNOWN, appFound = false, scope = Scope.Unbound))
+        assertTrue(Setup.canChooseScope(Link.UNKNOWN, Scope.Unbound))
+        // a refused token wins over a scope of the same connection
+        assertEquals(SetupStep.OPEN_SETTINGS, Setup.step(Link.REJECTED, appFound = false, scope = Scope.Unbound))
+        assertFalse(Setup.canChooseScope(Link.REJECTED, Scope.Unbound))
     }
 
     @Test

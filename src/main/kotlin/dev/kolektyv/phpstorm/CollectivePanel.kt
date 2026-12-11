@@ -25,6 +25,7 @@ import java.util.concurrent.Future
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import javax.swing.DefaultComboBoxModel
+import javax.swing.Box
 import javax.swing.JButton
 import javax.swing.JEditorPane
 import javax.swing.JPanel
@@ -119,7 +120,16 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private val pickerOverrides = PickerOverrides()
     private val statusLine = JBLabel()
     /** The Collective project of this IDE project ([ProjectScopes]) and the button to change it. */
-    private val scopeLabel = JBLabel()
+    /** Plain text that wraps to the panel width (no HTML: a project name from the server stays text). */
+    private val scopeLabel = javax.swing.JTextArea().apply {
+        isEditable = false
+        isFocusable = false
+        lineWrap = true
+        wrapStyleWord = true
+        isOpaque = false
+        border = JBUI.Borders.empty()
+        font = JBUI.Fonts.label()
+    }
     private val scopeChange = JButton(I18n.message("scope.change"))
     /** The first thing to do ([Setup]): connect, open the settings or add the folder; hidden when nothing is missing. */
     private val setupButton = JButton()
@@ -181,12 +191,16 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         }
         scopeChange.addActionListener { ScopeChooser.show(project, scopeChange) }
         setupButton.addActionListener { onSetup() }
-        val scopeRow = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
-            add(scopeLabel, BorderLayout.CENTER)
-            add(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(4), 0)).apply {
+        // the text on its own line (it wraps to the panel width), the buttons under it: side by side the text of a
+        // narrow tool window was squeezed into a column of single words
+        val scopeRow = JPanel(BorderLayout(0, JBUI.scale(2))).apply {
+            add(scopeLabel, BorderLayout.NORTH)
+            add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
                 add(setupButton)
+                add(Box.createHorizontalStrut(JBUI.scale(4)))
                 add(scopeChange)
-            }, BorderLayout.EAST)
+            }, BorderLayout.CENTER)
+            border = JBUI.Borders.emptyBottom(4)
         }
         val top = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
             add(scopeRow, BorderLayout.NORTH)
@@ -707,7 +721,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 Scope.Unbound -> I18n.message("scope.unbound")
             }
         }
-        scopeLabel.text = "<html>" + PathLinks.escape(text) + "</html>"
+        scopeLabel.text = text
         scopeLabel.foreground = if (step == SetupStep.NONE) UIUtil.getContextHelpForeground() else JBColor.RED
         setupButton.text = when (step) {
             SetupStep.CONNECT_APP -> I18n.message("app.connect")
@@ -717,7 +731,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         }
         setupButton.isVisible = step != SetupStep.NONE
         setupButton.putClientProperty(SETUP_STEP, step)
-        scopeChange.isVisible = link == Link.OK
+        scopeChange.isVisible = Setup.canChooseScope(link, scope)
     }
 
     private fun onSetup() {
