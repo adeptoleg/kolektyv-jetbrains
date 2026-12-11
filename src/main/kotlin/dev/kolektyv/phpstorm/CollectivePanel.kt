@@ -104,6 +104,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private var pendingFeedSel = -1L
     /** Polling status of the card thread, of the selected card thread and of the feed thread; shown in [statusLine]. */
     private var cardsStatus: String? = null
+    /** Why the lesson drafts could not be read (shown in the status line; the task list may still work). */
+    private var lessonsStatus: String? = null
     private var selectedStatus: String? = null
     private var feedStatus: String? = null
     /** Result of the last user action; separate from the polling status (see [ActionStatus]). */
@@ -634,6 +636,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         link = Link.UNKNOWN
         knowledge = null
         lessons = emptyList()
+        lessonsStatus = null
         // the shared button may wait for an action of the old connection (it never reports back now)
         setupButton.isEnabled = true
         updatingPicker = true
@@ -703,7 +706,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     }
 
     private fun renderStatus() {
-        val text = listOfNotNull(cardsStatus, selectedStatus, feedStatus).joinToString(" · ")
+        val text = listOfNotNull(cardsStatus, selectedStatus, feedStatus, lessonsStatus).joinToString(" · ")
         if (statusLine.text != text) statusLine.text = text
     }
 
@@ -734,13 +737,23 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         val now = System.currentTimeMillis()
         if (!state.due(c.gen, now)) return
         state.checked(c.gen, now)
-        val mine = try {
-            LessonRules.forHuman(api.lessons())
+        // a refusal or a broken answer is said in the status line (review of PR #9): otherwise «no button» looks
+        // like «nothing to review»; the stale list goes away
+        val (mine, failure) = try {
+            LessonRules.forHuman(api.lessons()) to null
         } catch (e: CollectiveApiException) {
-            return
+            emptyList<Lesson>() to I18n.message("lessons.error", e.message)
+        } catch (e: PollStopped) {
+            throw e
+        } catch (e: CredentialReadFailed) {
+            throw e
+        } catch (e: RuntimeException) {
+            emptyList<Lesson>() to I18n.message("lessons.error", I18n.message("error.unexpected_with", e.javaClass.simpleName))
         }
         uiLive(gen, c) {
             lessons = mine
+            lessonsStatus = failure
+            renderStatus()
             renderScope()
         }
     }
