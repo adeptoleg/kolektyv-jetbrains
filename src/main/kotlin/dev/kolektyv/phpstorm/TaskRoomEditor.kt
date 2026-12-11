@@ -136,6 +136,12 @@ class TaskRoomEditor(private val project: Project, private val file: TaskVirtual
             browser.loadURL(pageUrl)
             root.add(browser.component, BorderLayout.CENTER)
         }
+        // native, above the page: the roles of the task open as an IDE dialog (the page has no forms of its own)
+        root.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(2))).apply {
+            add(javax.swing.JButton(I18n.message("roles.button")).apply {
+                addActionListener { RolesDialog.show(project, taskId, card?.title ?: file.name) }
+            })
+        }, BorderLayout.NORTH)
         root.addHierarchyListener { e ->
             if (e.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) onShowing(root.isShowing)
         }

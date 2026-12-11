@@ -1,0 +1,153 @@
+package dev.kolektyv.phpstorm
+
+import com.google.gson.JsonParser
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.fileEditor.FileEditor
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
+import com.intellij.openapi.fileTypes.FileTypeManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Key
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.testFramework.LightVirtualFile
+import com.intellij.ui.EditorNotificationPanel
+import com.intellij.ui.EditorNotificationProvider
+import com.intellij.ui.EditorNotifications
+import java.util.function.Function
+import javax.swing.JComponent
+
+/**
+ * A lesson draft (`GET /api/v1/skills`): a rule a model wrote after a task, for the prompts of a role. [awaiting] —
+ * `human` when the curator passed it to the user (or there is no curator), `curator` while the curator decides;
+ * [body], [reason], [curatorReason] — model text.
+ */
+data class Lesson(
+    val versionId: Long,
+    val name: String,
+    val version: Int,
+    val status: String,
+    val scope: String,
+    val title: String,
+    val body: String,
+    val reason: String,
+    val awaiting: String,
+    val curatorReason: String?,
+)
+
+object LessonJson {
+    fun parse(json: String): List<Lesson> =
+        JsonParser.parseString(json).asJsonObject.arr("data").filter { it.isJsonObject }.map { it.asJsonObject }.map {
+            Lesson(
+                it.longOrNull("version_id") ?: 0L, it.str("name"), it.intOrNull("version") ?: 0, it.str("status"),
+                it.str("scope"), it.str("title"), it.str("body"), it.str("reason"),
+                // a server before `awaiting`: every draft is the human's (its web page listed them all)
+                it.strOrNull("awaiting") ?: if (it.str("status") == "draft") "human" else "",
+                it.strOrNull("curator_reason")?.takeIf { r -> r.isNotBlank() },
+            )
+        }.filter { it.versionId > 0 }
+}
+
+/** Pure rules of the lessons of the panel. */
+object LessonRules {
+    const val POLL_MS = 60_000L
+
+    /** At most this many lessons open in one click (each is an editor tab). */
+    const val OPEN_MAX = 10
+
+    fun forHuman(all: List<Lesson>): List<Lesson> = all.filter { it.status == "draft" && it.awaiting == "human" }
+}
+
+/** Lesson drafts open as read-only Markdown files with «Схвалити» / «Відхилити» above them ([LessonBanner]). */
+object LessonFiles {
+    data class Ref(val url: String, val lesson: Lesson)
+
+    val REF: Key<Ref> = Key.create("kolektyv.lesson")
+
+    /** Pure: what the file shows — the title, the scope, why the model wrote it, the body. */
+    fun text(l: Lesson): String = buildString {
+        append("# ").append(l.title.ifBlank { l.name }.trim()).append("\n\n")
+        append("`").append(l.name).append("` v").append(l.version).append(" · ").append(l.scope).append("\n\n")
+        if (l.reason.isNotBlank()) append("> ").append(l.reason.trim().replace("\n", "\n> ")).append("\n\n")
+        append(l.body.trimEnd()).append("\n")
+    }
+
+    /** Pure: the tab name; no path separators (the name comes from the server). */
+    fun name(l: Lesson): String =
+        I18n.message("lessons.file", l.name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "-").take(60), l.version) + ".md"
+
+    fun open(project: Project, url: String, lessons: List<Lesson>) {
+        val type = FileTypeManager.getInstance().getFileTypeByExtension("md")
+        lessons.take(LessonRules.OPEN_MAX).forEachIndexed { i, l ->
+            val file = LightVirtualFile(name(l), type, text(l)).apply {
+                isWritable = false
+                putUserData(REF, Ref(url, l))
+            }
+            OpenFileDescriptor(project, file).navigate(i == 0)
+        }
+    }
+}
+
+/** «Схвалити» / «Відхилити» above a lesson draft; the decision goes to the server the lesson came from. */
+class LessonBanner : EditorNotificationProvider {
+    override fun collectNotificationData(project: Project, file: VirtualFile): Function<in FileEditor, out JComponent?>? {
+        val ref = file.getUserData(LessonFiles.REF) ?: return null
+        if (ref.lesson.status != "draft") return null
+        return Function { editor ->
+            EditorNotificationPanel(editor, EditorNotificationPanel.Status.Info).apply {
+                text = ref.lesson.curatorReason?.let { I18n.message("lessons.banner", it.take(300)) } ?: I18n.message("lessons.banner_plain")
+                createActionLabel(I18n.message("knowledge.promote")) { decide(project, file, ref, "promote") }
+                createActionLabel(I18n.message("knowledge.reject")) { decide(project, file, ref, "reject") }
+            }
+        }
+    }
+
+    private fun decide(project: Project, file: VirtualFile, ref: LessonFiles.Ref, decision: String) {
+        val app = ApplicationManager.getApplication()
+        app.executeOnPooledThread {
+            val failure = try {
+                val c = CollectiveConnection.read()
+                if (ServerOrigin.of(c.url) != ServerOrigin.of(ref.url)) throw IllegalStateException(I18n.message("knowledge.other_server"))
+                CollectiveApi(c.url, c.token).decideLesson(ref.lesson.versionId, decision)
+                null
+            } catch (e: CollectiveApiException) {
+                e.message
+            } catch (e: CredentialReadFailed) {
+                I18n.message("error.token_read", e.message)
+            } catch (e: IllegalStateException) {
+                e.message
+            }
+            app.invokeLater({
+                if (failure != null) {
+                    com.intellij.openapi.ui.Messages.showErrorDialog(project, failure, I18n.message("product.name"))
+                } else {
+                    val status = if (decision == "promote") "active" else "rejected"
+                    file.putUserData(LessonFiles.REF, ref.copy(lesson = ref.lesson.copy(status = status)))
+                    EditorNotifications.getInstance(project).updateNotifications(file)
+                    LessonState.getInstance(project).invalidate()
+                }
+            }, project.disposed)
+        }
+    }
+}
+
+/** When the panel asks for the lesson drafts again (card thread): once a minute, at once after a decision or a new connection. */
+@Service(Service.Level.PROJECT)
+class LessonState {
+    @Volatile private var gen = -1L
+    @Volatile private var nextAt = 0L
+
+    fun due(gen: Long, now: Long): Boolean = gen != this.gen || now >= nextAt
+
+    fun checked(gen: Long, now: Long) {
+        this.gen = gen
+        nextAt = now + LessonRules.POLL_MS
+    }
+
+    fun invalidate() {
+        nextAt = 0L
+    }
+
+    companion object {
+        fun getInstance(project: Project): LessonState = project.getService(LessonState::class.java)
+    }
+}

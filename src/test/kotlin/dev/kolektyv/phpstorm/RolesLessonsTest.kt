@@ -1,0 +1,58 @@
+package dev.kolektyv.phpstorm
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RolesLessonsTest {
+    private val rolesJson = """{"data":{"scheme":{"id":3,"name":"solo"},"roles":[
+        {"role":"planner","occupant":"cli:claude@*","source":"config"},
+        {"role":"worker","occupant":"model:glm-flash","source":"project"},
+        {"role":"worker@1","occupant":"cli:claude@*/sonnet","source":"escalation"},
+        {"occupant":"x"}],
+        "suggestions":["cli:claude@*","cli:claude@personal","model:glm-flash","human:2",""]}}"""
+
+    @Test
+    fun rolesParseWithSchemeAndSuggestions() {
+        val r = RolesJson.parse(rolesJson)
+        assertEquals("solo", r.scheme)
+        assertEquals(listOf("planner", "worker", "worker@1"), r.roles.map { it.role })
+        assertEquals("project", r.roles[1].source)
+        assertEquals(4, r.suggestions.size)
+        assertNull(RolesJson.parse("""{"data":{"roles":[]}}""").scheme)
+    }
+
+    @Test
+    fun onlyChangedRolesAreSent() {
+        val r = RolesJson.parse(rolesJson)
+        val edited = mapOf("planner" to "cli:claude@*", "worker" to " cli:claude@personal ", "worker@1" to "")
+        assertEquals(listOf("worker" to "cli:claude@personal"), RoleRules.changes(r.roles, edited))
+    }
+
+    @Test
+    fun modelOccupantsAreOfferedOnlyToTheWorker() {
+        val s = listOf("cli:claude@*", "model:glm-flash")
+        assertTrue("model:glm-flash" in RoleRules.choices("worker@1", "cli:claude@*", s))
+        assertFalse("model:glm-flash" in RoleRules.choices("critic", "cli:claude@*", s))
+        assertEquals("cli:codex@*", RoleRules.choices("critic", "cli:codex@*", s).first())
+        assertEquals("roles.source_config", RoleRules.sourceKey("something new"))
+        assertEquals("roles.source_escalation", RoleRules.sourceKey("escalation"))
+    }
+
+    @Test
+    fun lessonsForTheHumanAreDraftsTheCuratorPassedOn() {
+        val all = LessonJson.parse("""{"data":[
+            {"version_id":7,"name":"a","version":2,"status":"draft","scope":"project:worker","title":"A","body":"Do X.","reason":"seen twice","awaiting":"human","curator_reason":"thin evidence"},
+            {"version_id":8,"name":"b","version":1,"status":"draft","scope":"global","title":"B","body":"Y","reason":"","awaiting":"curator","curator_reason":null},
+            {"version_id":9,"name":"c","version":1,"status":"draft","scope":"global","title":"C","body":"Z","reason":""},
+            {"version_id":0,"name":"broken"}]}""")
+        assertEquals(listOf(7L, 8L, 9L), all.map { it.versionId })
+        // a server before «awaiting»: drafts are the human's
+        assertEquals(listOf(7L, 9L), LessonRules.forHuman(all).map { it.versionId })
+        assertEquals("thin evidence", all[0].curatorReason)
+        val text = LessonFiles.text(all[0])
+        assertTrue(text, text.startsWith("# A\n\n`a` v2 · project:worker\n\n> seen twice\n\nDo X."))
+    }
+}
