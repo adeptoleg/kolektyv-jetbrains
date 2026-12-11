@@ -247,3 +247,10 @@ object Setup {
         else -> previous
     }
 }
+
+/** The buttons under the setup line of the panel. */
+object SetupRow {
+    /** In a narrow window a button goes to the next row and the preferred height counts that row (WrapLayout). */
+    fun buttons(vararg b: javax.swing.JComponent): javax.swing.JPanel =
+        javax.swing.JPanel(com.intellij.util.ui.WrapLayout(java.awt.FlowLayout.LEFT, 4, 2)).apply { b.forEach { add(it) } }
+}

@@ -25,7 +25,6 @@ import java.util.concurrent.Future
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import javax.swing.DefaultComboBoxModel
-import javax.swing.Box
 import javax.swing.JButton
 import javax.swing.JEditorPane
 import javax.swing.JPanel
@@ -195,11 +194,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         // narrow tool window was squeezed into a column of single words
         val scopeRow = JPanel(BorderLayout(0, JBUI.scale(2))).apply {
             add(scopeLabel, BorderLayout.NORTH)
-            add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
-                add(setupButton)
-                add(Box.createHorizontalStrut(JBUI.scale(4)))
-                add(scopeChange)
-            }, BorderLayout.CENTER)
+            // WrapLayout: in a narrow window the second button goes to the next row and the height counts it
+            // (FlowLayout wrapped it but reported one row, so the row was cut off — review of PR #7)
+            add(SetupRow.buttons(setupButton, scopeChange), BorderLayout.CENTER)
             border = JBUI.Borders.emptyBottom(4)
         }
         val top = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
