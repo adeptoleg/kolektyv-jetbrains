@@ -300,4 +300,15 @@ class TaskTabsTest {
         I18n.override = "uk"
         for (key in RoomModel.TEXT_KEYS) assertFalse("missing $key", I18n.message(key) == key)
     }
+
+    @Test
+    fun updateWithoutRestartNeverMixesTwoClassLoaders() {
+        // 0.5.42: the IDE updated the plugin in place; tabs of the old class loader stayed in recent files and the hard
+        // cast `as TaskFileSystem` threw ClassCastException (TaskFileSystem cannot be cast to TaskFileSystem)
+        val xml = File("src/main/resources/META-INF/plugin.xml").readText()
+        assertTrue("an update asks for an IDE restart", Regex("<idea-plugin[^>]*require-restart=\"true\"").containsMatchIn(xml))
+        val kt = File("src/main/kotlin/dev/kolektyv/phpstorm/TaskFiles.kt").readText()
+        assertFalse("no hard cast of the registered file system", Regex("""\bas TaskFileSystem\b""").containsMatchIn(kt))
+        assertTrue(kt.contains("as? TaskFileSystem"))
+    }
 }

@@ -56,7 +56,7 @@ class TaskVirtualFile(val taskId: String) : LightVirtualFile(taskId, TaskFileTyp
         isWritable = false
     }
 
-    override fun getFileSystem(): DeprecatedVirtualFileSystem = TaskFileSystem.getInstance()
+    override fun getFileSystem(): DeprecatedVirtualFileSystem = TaskFileSystem.getInstance() ?: TaskFileSystem.detached
     override fun getPath(): String = TaskPaths.path(taskId)
     override fun getUrl(): String = TaskPaths.url(taskId)
     override fun getPresentableName(): String = TaskTitles.tab(taskId, title)
@@ -98,8 +98,17 @@ class TaskFileSystem : DeprecatedVirtualFileSystem() {
     override fun isReadOnly(): Boolean = true
 
     companion object {
-        fun getInstance(): TaskFileSystem =
-            VirtualFileManager.getInstance().getFileSystem(TaskPaths.PROTOCOL) as TaskFileSystem
+        /**
+         * The registered `kolektyv://` file system, or null when the registry holds the instance of another class
+         * loader: after a plugin update without an IDE restart, tabs and recent files of the old loader stay in memory
+         * and a hard cast threw `ClassCastException` (TaskFileSystem cannot be cast to TaskFileSystem) on every
+         * recent-files refresh. The descriptor asks for a restart on update; this is the second line.
+         */
+        fun getInstance(): TaskFileSystem? =
+            VirtualFileManager.getInstance().getFileSystem(TaskPaths.PROTOCOL) as? TaskFileSystem
+
+        /** Owner of task files when [getInstance] is null: unregistered, never resolves a path by itself. */
+        internal val detached: TaskFileSystem by lazy { TaskFileSystem() }
     }
 }
 
@@ -117,7 +126,7 @@ object TaskTabs {
     /** Opens (or selects) the tab of [taskId]; [title] names the tab until the room loads the card. */
     fun open(project: Project, taskId: String, title: String? = null) {
         if (!available() || TaskPaths.taskId(TaskPaths.path(taskId)) == null) return
-        val file = TaskFileSystem.getInstance().file(taskId)
+        val file = (TaskFileSystem.getInstance() ?: return).file(taskId)
         if (!title.isNullOrBlank()) file.title = title
         OpenFileDescriptor(project, file).navigate(true)
     }
