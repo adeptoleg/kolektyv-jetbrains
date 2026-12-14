@@ -63,16 +63,32 @@ object LessonRules {
     const val OPEN_MAX = 10
 
     /**
-     * Drafts the user decides. [projectId] — the project bound to this IDE project: only its lessons and the lessons of
-     * no project (the server filters with `?project=` too; a lesson of another project never shows here — calculacore
-     * showed four kredenc drafts, 2026-12-11). null — every project («all projects» or no binding).
-     */
-    /**
      * Pure: the server does not say the project of a lesson (before kolektyv#71), so in a bound project lessons of
      * other projects can show — the user is told (review of PR #10).
      */
     fun unfiltered(all: List<Lesson>, projectId: String?): Boolean = projectId != null && all.any { !it.projectKnown }
 
+    /** The server sends at most this many lessons in one answer (`SkillController::index`, `limit(200)`). */
+    const val SERVER_LIMIT = 200
+
+    /**
+     * Pure: the answer to `?awaiting=human` came unfiltered and full (issue #12) — a server before kolektyv#112 ignores
+     * the parameter and sends the [SERVER_LIMIT] newest drafts, mostly the curator's; a draft passed to the user that is
+     * older than them is not in the answer, so the list may be incomplete. A server that filters sends only `human`.
+     */
+    fun mayMissLessons(all: List<Lesson>): Boolean = all.size >= SERVER_LIMIT && all.any { it.awaiting != "human" }
+
+    /** Pure: what the panel shows — the drafts the user decides and a status line ([unfiltered], [mayMissLessons]) or null. */
+    fun shown(all: List<Lesson>, projectId: String?): Pair<List<Lesson>, String?> = forHuman(all, projectId) to listOfNotNull(
+        I18n.message("lessons.no_project_filter").takeIf { unfiltered(all, projectId) },
+        I18n.message("lessons.maybe_incomplete", SERVER_LIMIT).takeIf { mayMissLessons(all) },
+    ).joinToString(" · ").ifEmpty { null }
+
+    /**
+     * Drafts the user decides. [projectId] — the project bound to this IDE project: only its lessons and the lessons of
+     * no project (the server filters with `?project=` too; a lesson of another project never shows here — calculacore
+     * showed four kredenc drafts, 2026-12-11). null — every project («all projects» or no binding).
+     */
     fun forHuman(all: List<Lesson>, projectId: String? = null): List<Lesson> = all.filter {
         it.status == "draft" && it.awaiting == "human" && (projectId == null || it.projectId == null || it.projectId == projectId)
     }
