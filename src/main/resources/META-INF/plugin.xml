@@ -1,4 +1,6 @@
-<idea-plugin>
+<idea-plugin require-restart="true">
+    <!-- require-restart: task tabs (kolektyv:// files) outlive an unload in editor history; an update without a restart
+         mixed two class loaders (ClassCastException in recent files, 0.5.42). -->
     <!-- Stable forever after the first Marketplace upload: never change. -->
     <id>dev.kolektyv.ide</id>
     <name>Kolektyv</name>
