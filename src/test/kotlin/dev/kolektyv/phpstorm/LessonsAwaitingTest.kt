@@ -34,7 +34,8 @@ class LessonsAwaitingTest {
     @Before
     fun start() {
         I18n.override = "en"
-        server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        // та сама адреса, до якої підключається api(): getLoopbackAddress() може дати IPv6 ::1
+        server = HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0)
         server.createContext("/api/v1/skills") { ex ->
             val q = (ex.requestURI.rawQuery ?: "").split("&").filter { it.isNotEmpty() }.associate {
                 URLDecoder.decode(it.substringBefore("="), StandardCharsets.UTF_8) to URLDecoder.decode(it.substringAfter("=", ""), StandardCharsets.UTF_8)
