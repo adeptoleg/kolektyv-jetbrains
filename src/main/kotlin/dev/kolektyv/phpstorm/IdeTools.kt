@@ -20,7 +20,7 @@ import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.profile.codeInspection.InspectionProjectProfileManager
+import com.intellij.profile.codeInspection.InspectionProfileManager
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiFileFactory
 import com.intellij.psi.PsiManager
@@ -156,7 +156,7 @@ object IdeTools {
     private suspend fun problems(project: Project, path: String, text: String, failed: MutableSet<String>): Map<String, List<Pair<IdeProblem, String>>>? {
         val clean = StringUtil.convertLineSeparators(text)
         val psi = readAction { memoryFile(project, path, clean) } ?: return null
-        val profile = InspectionProjectProfileManager.getInstance(project).inspectionProfile
+        val profile = InspectionProfileManager.getInstance(project).currentProfile
         val tools = readAction {
             profile.getInspectionTools(psi).filter { w ->
                 val key = HighlightDisplayKey.find(w.shortName)
