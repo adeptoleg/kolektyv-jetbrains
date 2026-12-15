@@ -27,6 +27,10 @@ dependencies {
         val localIde = providers.gradleProperty("localIde").orNull
         if (localIde.isNullOrBlank()) phpstorm(providers.gradleProperty("platformVersion")) else local(localIde)
         bundledPlugin("com.intellij.modules.jcef")   // optional at run time (kolektyv-jcef.xml): the task tabs
+        // optional at run time (kolektyv-mcp.xml): the tools for the roles of the Collective on the MCP server of the IDE
+        bundledPlugin("com.intellij.mcpServer")
+        testBundledPlugin("com.jetbrains.php")   // the tests run the real PHP inspections and references
+        testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
         zipSigner()   // signPlugin (Marketplace ZIP Signer); resolved only when signing
     }
     testImplementation("junit:junit:4.13.2")

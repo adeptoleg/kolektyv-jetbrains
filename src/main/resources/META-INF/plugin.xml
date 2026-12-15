@@ -25,6 +25,8 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>Read-only tools for the Kolektyv roles on the MCP server of the IDE: new inspection problems of a change and the
+      usages of a symbol, without opening the task folder. Task folders are taken out of the recent projects.</li>
   <li>Tabs in the tool window: tasks, lessons and documentation — the project description, the rules and the Markdown
       documents of the open project; a number shows how many wait for your decision.</li>
   <li>«New task» with a choice of the work scheme and the models of its roles; «Update the documentation».</li>
@@ -39,6 +41,8 @@ automatic from the system language or chosen in the settings.</p>
     <depends>com.intellij.modules.platform</depends>
     <!-- The task tabs show the room in the IDE browser; without it the plugin works as before (tool window only). -->
     <depends optional="true" config-file="kolektyv-jcef.xml">com.intellij.modules.jcef</depends>
+    <!-- Read-only tools for the roles of the Collective; without the MCP server of the IDE they are not there. -->
+    <depends optional="true" config-file="kolektyv-mcp.xml">com.intellij.mcpServer</depends>
     <extensions defaultExtensionNs="com.intellij">
         <virtualFileSystem key="kolektyv" implementationClass="dev.kolektyv.phpstorm.TaskFileSystem"/>
         <fileType name="KolektyvTask" implementationClass="dev.kolektyv.phpstorm.TaskFileType" fieldName="INSTANCE"/>
@@ -51,6 +55,7 @@ automatic from the system language or chosen in the settings.</p>
                                  displayName="Kolektyv" instance="dev.kolektyv.phpstorm.CollectiveConfigurable"/>
         <notificationGroup id="Kolektyv" displayType="BALLOON"/>
         <postStartupActivity implementation="dev.kolektyv.phpstorm.AppDetectActivity"/>
+        <postStartupActivity implementation="dev.kolektyv.phpstorm.RecentTaskFolders"/>
     </extensions>
     <actions>
         <action id="Kolektyv.OpenTask" class="dev.kolektyv.phpstorm.OpenTaskAction"/>
