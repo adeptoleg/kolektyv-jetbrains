@@ -15,24 +15,86 @@ class SideTabsTest {
 
     private fun doc(id: Long, audience: String, status: String) = KnowledgeDoc(id, audience, 2, status, "text", null)
 
+    /** «folder/ > child» lines of a tree, to compare it at a glance. */
+    private fun <T> lines(nodes: List<SideNode<T>>, indent: String = ""): List<String> =
+        nodes.flatMap { listOf(indent + it.text) + lines(it.children, "$indent  ") }
+
     @Test
-    fun documentsListDraftsFirstThenRulesAndFiles() {
-        val k = Knowledge("p", "drafts", listOf(doc(1, "humans", "active")), listOf(doc(2, "models", "draft")), false)
-        val rows = SideRules.docs(k, listOf("CLAUDE.md", "README.md", "docs/vision.md"))
+    fun documentsAreFoldersAndFiles() {
+        val tree = SideRules.docs(listOf("CLAUDE.md", "README.md", "docs/vision.md", "docs/legacy/README.md", "docs/Api.md"))
         assertEquals(
-            listOf("Опис проєкту", "для моделей, v2", "для людей, v2", "Правила", "CLAUDE.md", "Документація", "README.md", "docs/vision.md"),
-            rows.map { it.text },
+            listOf("Правила", "  CLAUDE.md", "docs", "  legacy", "    README.md", "  Api.md", "  vision.md", "README.md"),
+            lines(tree),
         )
-        assertEquals(listOf(0, 3, 5), rows.indices.filter { rows[it].header })
-        assertEquals("чернетка, чекає вашого рішення", rows[1].hint)
-        assertEquals(DocTarget.About(k.drafts[0]), rows[1].open)
-        assertEquals(DocTarget.File("docs/vision.md"), rows[7].open)
+        assertEquals("a file opens by its whole path", "docs/legacy/README.md", tree[1].children[0].children[0].open)
+        assertEquals("a folder opens nothing", null, tree[1].open)
+        assertTrue(SideRules.docs(emptyList()).isEmpty())
+    }
+
+    private val structure = StructureJson.parse(
+        """{"data":{"map":"Top-level directories: app/","diagram":"flowchart LR\n  a --> b","modules":[{"path":"app/Services","files":3},{"path":"app/Models","files":2}],
+        "links":[{"from":"app/Services","to":"app/Models","count":5}],
+        "models":[{"class":"App\\Models\\Shop\\Order","table":"orders","columns":[{"name":"id","type":"integer","pk":true},{"name":"note","type":"text","null":true}],
+        "relations":[{"name":"user","type":"BelongsTo","related":"App\\Models\\User"}]}]}}""",
+    )
+
+    @Test
+    fun knowledgeListsDraftsFirstThenTheStructure() {
+        val k = Knowledge("p", "drafts", listOf(doc(1, "humans", "active")), listOf(doc(2, "models", "draft")), false)
+        val tree = SideRules.knowledge(k, StructureState.Known(structure))
+        assertEquals(
+            listOf(
+                "Опис проєкту", "  для моделей, v2", "  для людей, v2", "Карта проєкту", "Схема модулів",
+                "Модулі", "  app/Services", "    → app/Models", "  app/Models", "    ← app/Services", "Моделі даних", "  Shop\\Order",
+            ),
+            lines(tree),
+        )
+        assertEquals("чернетка, чекає вашого рішення", tree[0].children[0].hint)
+        assertEquals(KnowledgeTarget.About(k.drafts[0]), tree[0].children[0].open)
+        val page = (tree.last().children[0].open as KnowledgeTarget.Show).page
+        assertEquals("Order", page.name)
+        assertTrue(page.text, listOf("orders", "id integer PK", "note text nullable", "user() BelongsTo → App\\Models\\User").all { it in page.text })
+        assertTrue(StructurePages.diagram(structure)!!.text.startsWith("```mermaid\nflowchart LR"))
+        assertEquals("a diagram that closes its fence is not shown", null, StructurePages.diagram(structure.copy(diagram = "a\n```\n<script>")))
     }
 
     @Test
-    fun filesShowWithoutKnowledgeAndNothingIsEmpty() {
-        assertEquals(listOf("Документація", "README.md"), SideRules.docs(null, listOf("README.md")).map { it.text })
-        assertTrue(SideRules.docs(null, emptyList()).isEmpty())
+    fun knowledgeWithoutTheStructureSaysWhy() {
+        assertTrue(SideRules.knowledge(null, StructureState.Unknown).isEmpty())
+        assertEquals(listOf("оновіть"), lines(SideRules.knowledge(null, StructureState.Failed("оновіть"))))
+    }
+
+    @Test
+    fun planningShowsWhatWaitsAndWhatDoesNotRunYet() {
+        val p = PlanningJson.parse(
+            """{"data":{"waiting":[{"kind":"question","task_id":"t1","task":"Оплата","project":"Shop","text":"Яка назва?"},{"kind":"plan","task_id":"t2","task":"Звіт","project":"Shop","text":"Звіт"}],
+            "tasks":[{"id":"t2","title":"Звіт","status":"plan_review","project":"Shop","nodes":2,"open_questions":0}]}}""",
+        )
+        val tree = SideRules.planning(PlanningState.Known(p), everywhere = false)
+        assertEquals(listOf("Чекає вашого рішення", "  Питання: Яка назва?", "  План: Звіт", "Ще не у виконанні", "  Звіт"), lines(tree))
+        assertEquals(TaskRef("t1", "Оплата"), tree[0].children[0].open)
+        assertEquals(listOf("Оплата", null), tree[0].children.map { it.hint })
+        assertEquals("Оплата · Shop", SideRules.planning(PlanningState.Known(p), everywhere = true)[0].children[0].hint)
+        assertEquals(1, SideRules.planning(PlanningState.OldServer, false).size)
+        assertTrue(SideRules.planning(PlanningState.Known(Planning(emptyList(), emptyList())), false).isEmpty())
+    }
+
+    /** Review of #16: the task list works, `/planning` answers 500 → 200 with a question → 500 → 200 without questions. */
+    @Test
+    fun aPlanningFailureIsSaidAndKeepsTheLastLists() {
+        fun error(): Planning = throw CollectiveApiException(500, "server_error", "HTTP 500")
+        val question = Planning(listOf(PlanningItem("question", "t1", "Оплата", "Яка назва?", null)), emptyList())
+        fun shown(s: PlanningState) = SideRules.planningTitle("Планування", s) to lines(SideRules.planning(s, false))
+
+        val first = PlanningState.of { error() }.after(PlanningState.Unknown)
+        assertEquals("Планування (?)" to listOf("Помилка: HTTP 500"), shown(first))
+        val second = PlanningState.of { question }.after(first)
+        assertEquals("Планування (1)" to listOf("Чекає вашого рішення", "  Питання: Яка назва?"), shown(second))
+        val third = PlanningState.of { error() }.after(second)
+        assertEquals("Планування (1?)" to listOf("Помилка: HTTP 500", "Чекає вашого рішення", "  Питання: Яка назва?"), shown(third))
+        assertEquals("a second failure keeps them too", shown(third), shown(PlanningState.of { error() }.after(third)))
+        assertEquals("Планування" to emptyList<String>(), shown(PlanningState.of { Planning(emptyList(), emptyList()) }.after(third)))
+        assertEquals(PlanningState.OldServer, PlanningState.of { throw CollectiveApiException(404, "not_found", "x") }.after(third))
     }
 
     @Test

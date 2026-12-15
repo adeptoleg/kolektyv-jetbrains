@@ -140,7 +140,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private var knowledge: Knowledge? = null
     /** Lesson drafts waiting for the user (EDT). */
     private var lessons: List<Lesson> = emptyList()
-    /** EDT: the tabs «Lessons» and «Documentation» ([SideTabs]) get the data this panel loads. */
+    /** EDT: what waits for the user, of the scope shown ([loadPlanning]). */
+    private var planning: PlanningState = PlanningState.Unknown
+    /** EDT: the scope of [planning]: after another project is chosen the old list is not shown. */
+    private var planningScope: Scope? = null
+    /** EDT: the side tabs ([SideTabs]) get the data this panel loads. */
     var onSide: (SideState) -> Unit = {}
     private var appFound = false
     private val newTaskButton = JButton(I18n.message("task.new"))
@@ -457,6 +461,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                         setPickerEntries(entries)
                         setLink(Link.OK, false)
                     }
+                    loadPlanning(api, c, gen)
                     loadKnowledge(api, c, gen)
                     loadLessons(api, c, gen)
                 } catch (e: PollStopped) {
@@ -636,6 +641,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         uiConn = conn
         link = Link.UNKNOWN
         knowledge = null
+        planning = PlanningState.Unknown
         lessons = emptyList()
         lessonsStatus = null
         // the shared buttons may wait for an action of the old connection (it never reports back now)
@@ -731,6 +737,54 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         } catch (e: CollectiveApiException) {
             state.failed(scope.project.id, c.gen, now)
         }
+    }
+
+    /**
+     * Card thread, with each task list: what waits for the user in the scope of this window. The task list may work
+     * while this request fails, so the tab itself says the failure ([PlanningState.Failed]).
+     */
+    private fun loadPlanning(api: CollectiveApi, c: Connection, gen: Long) {
+        val scope = ProjectScopes.getInstance(project).current(c.gen) ?: return
+        val answer = if (scope == Scope.Unbound) PlanningState.Unknown
+        else PlanningState.of { api.planning((scope as? Scope.Bound)?.project?.id) }
+        uiLive(gen, c) {
+            // the user may have changed the project while the server answered
+            if (ProjectScopes.getInstance(project).current(uiConn) == scope) {
+                planning = answer.after(planning.takeIf { planningScope == scope } ?: PlanningState.Unknown)
+                planningScope = scope
+                renderScope()
+            }
+        }
+    }
+
+    /** EDT: asks the structure of the bound project; [done] (EDT) gets the project id of the answer. */
+    fun loadStructure(done: (String, StructureState) -> Unit) {
+        val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return
+        val conn = uiConn
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val answer = try {
+                val c = CollectiveConnection.read()
+                if (c.gen != conn) return@executeOnPooledThread
+                StructureState.Known(CollectiveApi(c.url, c.token).structure(scope.project.id))
+            } catch (e: CollectiveApiException) {
+                StructureState.Failed(if (e.status == 404) I18n.message("side.old_server") else e.message)
+            } catch (e: CredentialReadFailed) {
+                StructureState.Failed(I18n.message("error.token_read", e.message))
+            } catch (e: RuntimeException) {
+                StructureState.Failed(I18n.message("error.unexpected_with", e.javaClass.simpleName))
+            }
+            ui { if (uiConn == conn) done(scope.project.id, answer) }
+        }
+    }
+
+    /** EDT: opens [task] in its tab; without the IDE browser — selects it in the list of the tab «Tasks». */
+    fun openTask(task: TaskRef) {
+        if (TaskTabs.available()) {
+            TaskTabs.open(project, task.id, task.title)
+            return
+        }
+        val i = (0 until pickerModel.size).firstOrNull { pickerModel.getElementAt(it).id == task.id } ?: return
+        picker.selectedIndex = i
     }
 
     /** Card thread: the lesson drafts waiting for the user, when [LessonState] says it is due; a failure waits a minute. */
@@ -832,7 +886,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         setupButton.putClientProperty(SETUP_STEP, step)
         scopeChange.isVisible = Setup.canChooseScope(link, scope)
         newTaskButton.isVisible = link == Link.OK && scope is Scope.Bound
-        onSide(SideState(if (link == Link.OK) lessons else emptyList(), known.takeIf { link == Link.OK }, link == Link.OK && scope is Scope.Bound))
+        onSide(SideState(if (link == Link.OK) lessons else emptyList(), known.takeIf { link == Link.OK }, link == Link.OK && scope is Scope.Bound,
+            planning.takeIf { link == Link.OK && scope == planningScope } ?: PlanningState.Unknown, (scope as? Scope.Bound)?.project?.id?.takeIf { link == Link.OK }))
     }
 
     /**

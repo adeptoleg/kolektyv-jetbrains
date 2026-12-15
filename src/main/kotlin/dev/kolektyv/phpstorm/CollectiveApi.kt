@@ -105,6 +105,12 @@ class CollectiveApi(
     fun knowledge(projectId: String): Knowledge =
         KnowledgeJson.parse(projectId, get("/api/v1/projects/${seg(projectId)}/knowledge"))
 
+    /** `GET /api/v1/projects/{id}/structure`: modules, links and data models from the code; 404 — an older server. */
+    fun structure(projectId: String): Structure = StructureJson.parse(get("/api/v1/projects/${seg(projectId)}/structure"))
+
+    /** `GET /api/v1/planning?project=<id>`: what waits for the user; a null [projectId] — every project; 404 — an older server. */
+    fun planning(projectId: String?): Planning = PlanningJson.parse(get("/api/v1/planning", mapOf("project" to projectId)))
+
     /** `POST /api/v1/projects/{id}/knowledge`: starts the documenter role (a model session); 409 — already collecting. */
     fun collectKnowledge(projectId: String) {
         post("/api/v1/projects/${seg(projectId)}/knowledge", emptyMap(), ACCEPTED)

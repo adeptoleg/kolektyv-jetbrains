@@ -29,7 +29,14 @@ import javax.swing.ListSelectionModel
 import javax.swing.event.AncestorEvent
 
 /** What the tabs beside the tasks show; [bound] — the IDE project is a Collective project (it can get a task). [CollectivePanel] loads it and reports every change (EDT). */
-data class SideState(val lessons: List<Lesson>, val knowledge: Knowledge?, val bound: Boolean = false) {
+data class SideState(
+    val lessons: List<Lesson>,
+    val knowledge: Knowledge?,
+    val bound: Boolean = false,
+    val planning: PlanningState = PlanningState.Unknown,
+    /** The Collective project of this folder: its structure belongs to it only. */
+    val projectId: String? = null,
+) {
     /** Drafts of the project description that wait for the user. */
     val docsWaiting: Int get() = knowledge?.drafts?.size ?: 0
 }
@@ -39,10 +46,50 @@ data class SideRow<T>(val text: String, val hint: String? = null, val open: T? =
     val header: Boolean get() = open == null
 }
 
-/** What a line of the tab «Documentation» opens: a description kept by the Collective, or a file of the IDE project. */
-sealed class DocTarget {
-    data class About(val doc: KnowledgeDoc) : DocTarget()
-    data class File(val path: String) : DocTarget()
+/** The last answer about the planning: nothing yet, a server without it, the lists, or a failure with the [Failed.last] lists. */
+sealed class PlanningState {
+    data object Unknown : PlanningState()
+    data object OldServer : PlanningState()
+    data class Known(val planning: Planning) : PlanningState()
+    data class Failed(val message: String, val last: Planning?) : PlanningState()
+
+    /** The lists to show: after a failure the last ones, marked as not refreshed. */
+    val lists: Planning? get() = when (this) {
+        is Known -> planning
+        is Failed -> last
+        else -> null
+    }
+
+    /** This answer after [previous], the state of the same scope before it: a failure keeps the last lists. */
+    fun after(previous: PlanningState): PlanningState = if (this is Failed) copy(last = previous.lists) else this
+
+    companion object {
+        /** One request. A failure is said, never shown as an empty list; a stopped poll and an unreadable token go on to the caller. */
+        fun of(load: () -> Planning): PlanningState = try {
+            Known(load())
+        } catch (e: CollectiveApiException) {
+            if (e.status == 404) OldServer else Failed(e.message, null)
+        } catch (e: PollStopped) {
+            throw e
+        } catch (e: CredentialReadFailed) {
+            throw e
+        } catch (e: RuntimeException) {
+            Failed(I18n.message("error.unexpected_with", e.javaClass.simpleName), null)
+        }
+    }
+}
+
+/** The last answer about the structure of the bound project. */
+sealed class StructureState {
+    data object Unknown : StructureState()
+    data class Failed(val message: String) : StructureState()
+    data class Known(val structure: Structure) : StructureState()
+}
+
+/** What a line of the tab «Knowledge» opens: a description kept by the Collective, or a page about the structure. */
+sealed class KnowledgeTarget {
+    data class About(val doc: KnowledgeDoc) : KnowledgeTarget()
+    data class Show(val page: Page) : KnowledgeTarget()
 }
 
 /** Pure rules of the side tabs. */
@@ -51,19 +98,82 @@ object SideRules {
 
     fun title(name: String, waiting: Int): String = if (waiting > 0) "$name ($waiting)" else name
 
-    /** Drafts first (they wait for a decision), then the approved descriptions, the rules and the documents. */
-    fun docs(k: Knowledge?, files: List<String>): List<SideRow<DocTarget>> = buildList {
-        val about = (k?.drafts ?: emptyList()) + (k?.active ?: emptyList())
-        if (about.isNotEmpty()) add(SideRow(I18n.message("docs.about")))
-        about.forEach {
-            val who = I18n.message(if (it.audience == "models") "knowledge.for_models" else "knowledge.for_humans")
-            add(SideRow("$who, v${it.version}", if (it.status == "draft") I18n.message("docs.draft") else null, DocTarget.About(it)))
-        }
+    /** «Planning (2)»; after a failure «Planning (2?)» — the number may be old — or «Planning (?)». */
+    fun planningTitle(name: String, state: PlanningState): String {
+        val waiting = state.lists?.waiting?.size ?: 0
+        return if (state is PlanningState.Failed) "$name (${if (waiting > 0) waiting else ""}?)" else title(name, waiting)
+    }
+
+    /** The rules of the project, then its documents as folders and files. */
+    fun docs(files: List<String>): List<SideNode<String>> {
         val (rules, docs) = files.partition { it in RULE_FILES }
-        if (rules.isNotEmpty()) add(SideRow(I18n.message("docs.rules")))
-        rules.forEach { add(SideRow(it, open = DocTarget.File(it))) }
-        if (docs.isNotEmpty()) add(SideRow(I18n.message("tab.docs")))
-        docs.forEach { add(SideRow(it, open = DocTarget.File(it))) }
+        val group = if (rules.isEmpty()) emptyList() else listOf(
+            SideNode(I18n.message("docs.rules"), children = rules.map { SideNode(it, open = it, kind = SideNode.Kind.FILE) }, kind = SideNode.Kind.GROUP, key = "rules"),
+        )
+        return group + PathTree.build(docs) { it }
+    }
+
+    /** The descriptions (drafts first: they wait for a decision), then the facts from the code: map, diagram, modules, models. */
+    fun knowledge(k: Knowledge?, s: StructureState): List<SideNode<KnowledgeTarget>> = buildList {
+        val about = (k?.drafts ?: emptyList()) + (k?.active ?: emptyList())
+        if (about.isNotEmpty()) {
+            add(SideNode(I18n.message("docs.about"), kind = SideNode.Kind.GROUP, key = "about", children = about.map {
+                val who = I18n.message(if (it.audience == "models") "knowledge.for_models" else "knowledge.for_humans")
+                SideNode("$who, v${it.version}", if (it.status == "draft") I18n.message("docs.draft") else null, KnowledgeTarget.About(it), key = "doc:${it.id}")
+            }))
+        }
+        when (s) {
+            StructureState.Unknown -> {}
+            is StructureState.Failed -> add(SideNode(s.message, key = "failed"))
+            is StructureState.Known -> addAll(structure(s.structure))
+        }
+    }
+
+    private fun structure(s: Structure): List<SideNode<KnowledgeTarget>> = buildList {
+        if (s.map.isNotBlank()) add(SideNode(I18n.message("structure.map"), open = KnowledgeTarget.Show(StructurePages.map(s)), key = "map"))
+        StructurePages.diagram(s)?.let { add(SideNode(I18n.message("structure.diagram"), open = KnowledgeTarget.Show(it), key = "diagram")) }
+        if (s.modules.isNotEmpty()) {
+            val out = s.links.groupBy { it.from }
+            val into = s.links.groupBy { it.to }
+            add(SideNode(I18n.message("structure.modules"), s.modules.size.toString(), kind = SideNode.Kind.GROUP, key = "modules", children = s.modules.map { m ->
+                SideNode(m.path, m.files.toString(), kind = SideNode.Kind.FOLDER, children =
+                    out[m.path].orEmpty().sortedByDescending { it.count }.map { SideNode<KnowledgeTarget>("→ ${it.to}", it.count.toString()) } +
+                        into[m.path].orEmpty().sortedByDescending { it.count }.map { SideNode("← ${it.from}", it.count.toString()) })
+            }))
+        }
+        if (s.models.isNotEmpty()) {
+            add(SideNode(I18n.message("structure.models"), s.models.size.toString(), kind = SideNode.Kind.GROUP, key = "models", children = s.models.map {
+                SideNode(it.name.removePrefix("App\\Models\\"), it.table, KnowledgeTarget.Show(StructurePages.model(it)), key = it.name)
+            }))
+        }
+    }
+
+    /** What waits for the user first, then the tasks that do not run yet; [everywhere] — name the project of each line. */
+    fun planning(state: PlanningState, everywhere: Boolean): List<SideNode<TaskRef>> {
+        if (state == PlanningState.OldServer) return listOf(SideNode(I18n.message("side.old_server"), key = "old"))
+        val failure = (state as? PlanningState.Failed)?.let { SideNode<TaskRef>(I18n.message("error.prefix", it.message), key = "failed") }
+        val p = state.lists ?: return listOfNotNull(failure)
+        fun where(project: String?) = project?.takeIf { everywhere && it.isNotBlank() }
+        return buildList {
+            failure?.let(::add)
+            if (p.waiting.isNotEmpty()) {
+                add(SideNode(I18n.message("planning.waiting"), p.waiting.size.toString(), kind = SideNode.Kind.GROUP, key = "waiting", children = p.waiting.mapIndexed { i, w ->
+                    val kind = when (w.kind) {
+                        "question" -> I18n.message("planning.question")
+                        "plan" -> I18n.message("planning.plan")
+                        "blocked" -> I18n.message("planning.blocked")
+                        else -> w.kind
+                    }
+                    SideNode("$kind: ${w.text}", listOfNotNull(w.task.takeIf { it != w.text }, where(w.project)).joinToString(" · ").ifEmpty { null },
+                        TaskRef(w.taskId, w.task), key = "${w.kind}:${w.taskId}:$i")
+                }))
+            }
+            if (p.tasks.isNotEmpty()) {
+                add(SideNode(I18n.message("planning.tasks"), p.tasks.size.toString(), kind = SideNode.Kind.GROUP, key = "tasks", children = p.tasks.map {
+                    SideNode(it.title, listOfNotNull(it.status, where(it.project)).joinToString(" · "), TaskRef(it.id, it.title), key = it.id)
+                }))
+            }
+        }
     }
 
     fun lessons(all: List<Lesson>): List<SideRow<Lesson>> =
@@ -159,53 +269,87 @@ class SideList<T : Any>(empty: String, private val onOpen: (T) -> Unit) : JPanel
     }
 }
 
-/** The tabs of the tool window: «Tasks» ([CollectivePanel]), «Lessons», «Documentation»; a number — how many wait for the user. */
+/**
+ * The tabs of the tool window: «Tasks» ([CollectivePanel]), «Planning», «Lessons», «Documentation» (the files of the IDE
+ * project) and «Knowledge» (what the Collective knows about it); a number — how many wait for the user.
+ */
 object SideTabs {
     fun install(project: Project, toolWindow: ToolWindow, panel: CollectivePanel) {
+        val planning = SideTree<TaskRef>("") { panel.openTask(it) }
         val lessons = SideList<Lesson>(I18n.message("lessons.empty")) { panel.openLesson(it) }
-        val docs = SideList<DocTarget>(I18n.message("docs.empty")) {
+        val docs = SideTree<String>(I18n.message("docs.empty")) {
+            if (!ProjectFiles.open(project, it, null)) {
+                Messages.showErrorDialog(project, I18n.message("panel.no_file", it), I18n.message("product.name"))
+            }
+        }
+        val knowledge = SideTree<KnowledgeTarget>(I18n.message("docs.empty")) {
             when (it) {
-                is DocTarget.About -> panel.openDocument(it.doc)
-                is DocTarget.File -> if (!ProjectFiles.open(project, it.path, null)) {
-                    Messages.showErrorDialog(project, I18n.message("panel.no_file", it.path), I18n.message("product.name"))
-                }
+                is KnowledgeTarget.About -> panel.openDocument(it.doc)
+                is KnowledgeTarget.Show -> StructurePages.open(project, it.page)
             }
         }
         val describe = JButton(I18n.message("docs.describe")).apply { addActionListener { panel.collectKnowledge() } }
         val update = JButton(I18n.message("docs.update")).apply {
             addActionListener { panel.newTask("docs", I18n.message("docs.update"), I18n.message("docs.update_goal")) }
         }
-        val docsPane = JPanel(BorderLayout()).apply {
-            add(SetupRow.buttons(update, describe), BorderLayout.NORTH)
-            add(docs, BorderLayout.CENTER)
+        fun pane(button: JButton, content: JPanel) = JPanel(BorderLayout()).apply {
+            add(SetupRow.buttons(button), BorderLayout.NORTH)
+            add(content, BorderLayout.CENTER)
         }
         val factory = ContentFactory.getInstance()
         val tasksTab = factory.createContent(panel, I18n.message("tab.tasks"), false)
         // The content is disposed with the tool window, so the panel stops polling when the project closes.
         tasksTab.setDisposer(panel)
+        val planningTab = factory.createContent(planning, I18n.message("tab.planning"), false)
         val lessonsTab = factory.createContent(lessons, I18n.message("tab.lessons"), false)
-        val docsTab = factory.createContent(docsPane, I18n.message("tab.docs"), false)
-        listOf(tasksTab, lessonsTab, docsTab).forEach {
+        val docsTab = factory.createContent(pane(update, docs), I18n.message("tab.docs"), false)
+        val knowledgeTab = factory.createContent(pane(describe, knowledge), I18n.message("knowledge.open"), false)
+        listOf(tasksTab, planningTab, lessonsTab, docsTab, knowledgeTab).forEach {
             it.isCloseable = false
             toolWindow.contentManager.addContent(it)
         }
 
         var state = SideState(emptyList(), null)
         var files = emptyList<String>()
+        var structure: StructureState = StructureState.Unknown
+        var structureOf: String? = null
         fun render() {
+            // «nothing waits» only after the server said so, not while the answer is awaited
+            planning.empty(if (state.planning is PlanningState.Known) I18n.message("planning.empty") else "")
+            planning.show(SideRules.planning(state.planning, !state.bound))
             lessons.show(SideRules.lessons(state.lessons))
             update.isVisible = state.bound
             // one collection at a time: the server refuses a second one while the documenter works
             describe.isVisible = state.bound && state.knowledge != null && state.knowledge?.state != "collecting"
-            docs.show(SideRules.docs(state.knowledge, files))
+            docs.show(SideRules.docs(files))
+            knowledge.show(SideRules.knowledge(state.knowledge, structure))
+            planningTab.displayName = SideRules.planningTitle(I18n.message("tab.planning"), state.planning)
             lessonsTab.displayName = SideRules.title(I18n.message("tab.lessons"), state.lessons.size)
-            docsTab.displayName = SideRules.title(I18n.message("tab.docs"), state.docsWaiting)
+            knowledgeTab.displayName = SideRules.title(I18n.message("knowledge.open"), state.docsWaiting)
+        }
+        fun loadStructure() {
+            val id = state.projectId ?: return
+            panel.loadStructure { of, answer ->
+                // an answer about another project (the user changed it meanwhile) is not shown
+                if (of == id && state.projectId == id) {
+                    structure = answer
+                    render()
+                }
+            }
         }
         render()
         panel.onSide = {
             state = it
+            if (it.projectId != structureOf) {
+                structureOf = it.projectId
+                structure = StructureState.Unknown
+                if (knowledge.isShowing) loadStructure()
+            }
             render()
         }
+        knowledge.addAncestorListener(object : AncestorListenerAdapter() {
+            override fun ancestorAdded(event: AncestorEvent) = loadStructure()
+        })
         // the files are read again each time the tab shows: documents come and go with the branch
         docs.addAncestorListener(object : AncestorListenerAdapter() {
             override fun ancestorAdded(event: AncestorEvent) {
