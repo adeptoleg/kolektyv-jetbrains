@@ -75,6 +75,18 @@ class IdeToolsTest : BasePlatformTestCase() {
         assertEquals(setOf("a", "rate", "max", "go"), names - "int")
     }
 
+    fun testATextOfAModelCanNotHangTheRules() {
+        val started = System.nanoTime()
+        val types = "private " + "a ".repeat(ChangeRules.MAX_CHARS / 2 - 10)
+        val mods = "static ".repeat(ChangeRules.MAX_CHARS / 7)
+        assertTrue(ChangeRules.declared(listOf(types, mods)).isEmpty())
+        assertTrue("linear time", System.nanoTime() - started < 5_000_000_000)
+        val skipped = mutableMapOf<String, String>()
+        val big = ChangedFile("big.php", "", "x".repeat(ChangeRules.MAX_CHARS + 1))
+        assertEquals(listOf("a.php"), ChangeRules.accepted(listOf(big, ChangedFile("a.php", "", "x")), skipped).map { it.path })
+        assertEquals(mapOf("big.php" to "too large"), skipped)
+    }
+
     fun testTheMcpServerOfTheIdeOffersBothTools() {
         val tools = com.intellij.mcpserver.McpToolsProvider.EP.extensionList.flatMap { it.getTools() }.map { it.descriptor }
             .filter { it.name.startsWith("kolektyv_") }.associateBy { it.name }

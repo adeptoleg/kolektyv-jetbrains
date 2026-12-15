@@ -56,7 +56,7 @@ object ChangeRules {
     const val NO_VENDOR = "the packages of the project are not installed in the IDE's copy: names the IDE does not know are not reported"
     const val INDEXING = "the IDE is indexing the project"
 
-    private val DECLARED = Regex("""(?:\b(?:function|class|interface|trait|enum|case|const|def|fun|val|var|let)\s+&?|\b(?:public|protected|private|readonly|static|var)\s+(?:[\w\\|?&]+\s+)*\$)([A-Za-z_\x80-￿][\w\x80-￿]*)""")
+    private val DECLARED = Regex("""(?:\b(?:function|class|interface|trait|enum|case|const|def|fun|val|var|let)\s+&?|\b(?:public|protected|private|readonly|static|var)\s+(?:[\w\\|?&]++\s++){0,6}+\$)([A-Za-z_\x80-￿][\w\x80-￿]*)""")
     private val TYPED_CONST = Regex("""\bconst\s+[\w\\|?]+\s+([A-Za-z_]\w*)\s*=""")
 
     /** Names the change declares: the index of the IDE does not know them, so «undefined» about them says nothing. */
@@ -82,6 +82,18 @@ object ChangeRules {
         }
     }
 
+    /** The files within the limits; the others go to [skipped] with the reason. */
+    fun accepted(files: List<ChangedFile>, skipped: MutableMap<String, String>): List<ChangedFile> = files.filterIndexed { i, f ->
+        val why = when {
+            i >= MAX_FILES -> "more than $MAX_FILES files"
+            !inside(f.path) -> "not a path inside the project"
+            f.after.length > MAX_CHARS || f.before.length > MAX_CHARS -> "too large"
+            else -> null
+        }
+        if (why != null) skipped[f.path] = why
+        why == null
+    }
+
     /** A path inside the project: relative, no «..». */
     fun inside(path: String): Boolean =
         path.isNotBlank() && !path.startsWith("/") && !path.contains('\\') && path.split('/').none { it == ".." || it == "." || it.isEmpty() }
@@ -99,27 +111,19 @@ object IdeTools {
 
     suspend fun inspect(project: Project, files: List<ChangedFile>): InspectResult {
         if (DumbService.isDumb(project)) return InspectResult(emptyList(), 0, emptyMap(), ChangeRules.INDEXING)
-        val declared = ChangeRules.declared(files.map { it.after })
         val skipped = linkedMapOf<String, String>()
+        val accepted = ChangeRules.accepted(files, skipped)
+        // only the accepted texts: a model wrote them, so no work on a text over the limits
+        val declared = ChangeRules.declared(accepted.map { it.after })
         val out = mutableListOf<IdeProblem>()
         val failed = sortedSetOf<String>()
         var inspected = 0
         var noVendor = false
-        files.forEachIndexed { i, f ->
-            val why = when {
-                i >= ChangeRules.MAX_FILES -> "more than ${ChangeRules.MAX_FILES} files"
-                !ChangeRules.inside(f.path) -> "not a path inside the project"
-                f.after.length > ChangeRules.MAX_CHARS || f.before.length > ChangeRules.MAX_CHARS -> "too large"
-                else -> null
-            }
-            if (why != null) {
-                skipped[f.path] = why
-                return@forEachIndexed
-            }
+        for (f in accepted) {
             val after = problems(project, f.path, f.after, failed)
             if (after == null) {
                 skipped[f.path] = "the IDE has no inspections for this file"
-                return@forEachIndexed
+                continue
             }
             val before = if (f.before.isEmpty()) emptyList() else problems(project, f.path, f.before, failed).orEmpty()
             val vendor = readAction { hasPackages(project, f.path) }
