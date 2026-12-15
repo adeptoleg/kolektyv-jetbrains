@@ -1,7 +1,7 @@
 package dev.kolektyv.phpstorm
 
 import com.intellij.ide.RecentProjectsManager
-import com.intellij.ide.ReopenProjectAction
+import com.intellij.ide.RecentProjectsManagerBase
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
@@ -14,11 +14,9 @@ import com.intellij.openapi.startup.ProjectActivity
 class RecentTaskFolders : ProjectActivity {
     override suspend fun execute(project: Project) {
         ApplicationManager.getApplication().invokeLater {
-            val recent = RecentProjectsManager.getInstance()
+            val recent = RecentProjectsManager.getInstance() as? RecentProjectsManagerBase ?: return@invokeLater
             val open = ProjectManager.getInstance().openProjects.mapNotNullTo(HashSet()) { it.basePath }
-            recent.getRecentProjectsActions(false).filterIsInstance<ReopenProjectAction>().mapNotNull { it.projectPath }
-                .filter { ChangeRules.taskFolder(it) && it !in open }
-                .forEach(recent::removePath)
+            recent.getRecentPaths().filter { ChangeRules.taskFolder(it) && it !in open }.forEach(recent::removePath)
         }
     }
 }

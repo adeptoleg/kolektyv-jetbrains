@@ -20,7 +20,7 @@ import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.profile.codeInspection.InspectionProjectProfileManager
+import com.intellij.profile.codeInspection.InspectionProfileManager
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiFileFactory
 import com.intellij.psi.PsiManager
@@ -97,8 +97,15 @@ object ChangeRules {
     fun inside(path: String): Boolean =
         path.isNotBlank() && !path.startsWith("/") && !path.contains('\\') && path.split('/').none { it == ".." || it == "." || it.isEmpty() }
 
-    /** A task folder of the Collective in the recent projects of the IDE (before 2026-12-15 each task opened one). */
-    fun taskFolder(path: String): Boolean = path.replace('\\', '/').contains("/collective/worktrees/")
+    /**
+     * A working copy that the Collective made (before 2026-12-15 each task opened one in the IDE): exactly
+     * `…/collective/worktrees/<task>/_task`, `…/<task>/_docs` or `…/<task>/<node>`, the ids are ULIDs. A project of the
+     * user in a folder with a similar name is not one.
+     */
+    fun taskFolder(path: String): Boolean = TASK_FOLDER.containsMatchIn(path.replace('\\', '/'))
+
+    private const val ULID = "[0-7][0-9a-hjkmnp-tv-z]{25}"
+    private val TASK_FOLDER = Regex("/collective/worktrees/$ULID/(?:_task|_docs|$ULID)/?$")
 }
 
 /** Reads the open project only: the changed texts live in memory, so no folder of a task opens as a project. */
@@ -156,7 +163,7 @@ object IdeTools {
     private suspend fun problems(project: Project, path: String, text: String, failed: MutableSet<String>): Map<String, List<Pair<IdeProblem, String>>>? {
         val clean = StringUtil.convertLineSeparators(text)
         val psi = readAction { memoryFile(project, path, clean) } ?: return null
-        val profile = InspectionProjectProfileManager.getInstance(project).inspectionProfile
+        val profile = InspectionProfileManager.getInstance(project).currentProfile
         val tools = readAction {
             profile.getInspectionTools(psi).filter { w ->
                 val key = HighlightDisplayKey.find(w.shortName)

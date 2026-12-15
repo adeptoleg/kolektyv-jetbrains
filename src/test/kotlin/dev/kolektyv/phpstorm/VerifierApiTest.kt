@@ -18,9 +18,14 @@ class VerifierApiTest {
     }
 
     @Test
-    fun noClassUsesApiScheduledForRemoval() {
+    fun noClassUsesDeprecatedApi() {
         // Both SimpleListCellRenderer.create overloads are scheduled for removal (verifier of 0.5.14, IDE 263);
         // the platform's replacement is textListCellRenderer / listCellRenderer of the UI DSL.
+        // Verifier of 0.5.58: the inspection profile comes from InspectionProfileManager.currentProfile, the recent
+        // projects from RecentProjectsManagerBase.getRecentPaths.
+        val banned = listOf(
+            "com/intellij/ui/SimpleListCellRenderer", "com/intellij/profile/codeInspection/InspectionProjectProfileManager", "getRecentProjectsActions",
+        )
         val url = CollectiveToolWindowFactory::class.java.getResource("CollectiveToolWindowFactory.class")!!
         val classes: Map<String, ByteArray> = when (url.protocol) {   // tests run over the plugin jar or over class dirs
             "jar" -> JarFile(File(URI(url.path.substringBefore("!/")))).use { jar ->
@@ -30,7 +35,10 @@ class VerifierApiTest {
             else -> File(url.toURI()).parentFile.walkTopDown().filter { it.extension == "class" }.associate { it.name to it.readBytes() }
         }
         assertTrue("no compiled classes at $url", classes.size > 5)
-        val users = classes.filter { (_, bytes) -> String(bytes, Charsets.ISO_8859_1).contains("com/intellij/ui/SimpleListCellRenderer") }.keys
-        assertEquals(emptySet<String>(), users)
+        val users = classes.flatMap { (name, bytes) ->
+            val text = String(bytes, Charsets.ISO_8859_1)
+            banned.filter { it in text }.map { "$name: $it" }
+        }
+        assertEquals(emptyList<String>(), users)
     }
 }

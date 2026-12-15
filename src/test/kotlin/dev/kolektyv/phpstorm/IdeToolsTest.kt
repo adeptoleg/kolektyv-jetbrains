@@ -130,7 +130,11 @@ class IdeToolsTest : BasePlatformTestCase() {
     }
 
     fun testTaskFoldersAreFoundInTheRecentProjects() {
-        assertTrue(ChangeRules.taskFolder("/home/u/.local/share/collective/worktrees/01m8/_task"))
+        val task = "/home/u/.local/share/collective/worktrees/01m8j32cp4jv1wtsgyq34gkfhq"
+        listOf("_task", "_docs", "01m7td7phv2mes9bkx9j43vtdd", "_task/").forEach { assertTrue(it, ChangeRules.taskFolder("$task/$it")) }
+        // a project of the user, the folder of all copies of a task, a folder inside a copy
+        listOf("/home/u/Projects/collective/worktrees/customer-demo", "/home/u/Projects/collective/worktrees/customer-demo/_task", task, "$task/_task/app", "$task/notes")
+            .forEach { assertFalse(it, ChangeRules.taskFolder(it)) }
         assertFalse(ChangeRules.taskFolder("/home/u/Projects/collective"))
         assertFalse(ChangeRules.taskFolder("/home/u/Projects/collective-phpstorm"))
     }
