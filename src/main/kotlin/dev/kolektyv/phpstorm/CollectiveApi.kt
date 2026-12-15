@@ -137,6 +137,18 @@ class CollectiveApi(
         post("/api/v1/skill-versions/$versionId/decision", mapOf("decision" to decision), OK)
     }
 
+    /** `GET /api/v1/schemes`: the schemes to choose for a task and the models of their roles; 404 — an older server. */
+    fun schemes(): WorkSchemes = SchemesJson.parse(get("/api/v1/schemes"))
+
+    /** `POST /api/v1/schemes/{id}/roles`: only the changed roles; «» gives a role back to the default; 409 — a rule. */
+    fun assignSchemeRoles(id: Long, roles: Map<String, String>) {
+        post("/api/v1/schemes/$id/roles", mapOf("roles" to roles), OK)
+    }
+
+    /** `POST /api/v1/tasks`: a draft task in the project [project] (slug). */
+    fun createTask(project: String, task: NewTask): TaskCard =
+        CollectiveJson.parseTaskCard(post("/api/v1/tasks", NewTaskRules.body(project, task), CREATED))
+
     fun task(id: String): TaskCard = CollectiveJson.parseTaskCard(get("/api/v1/tasks/${seg(id)}"))
 
     fun events(taskId: String, after: Long?, limit: Int = FEED_PAGE_LIMIT): FeedPage = CollectiveJson.parseFeedPage(
@@ -165,7 +177,7 @@ class CollectiveApi(
     private fun get(path: String, query: Map<String, String?> = emptyMap()): String =
         send(request(uri(path, query)).GET().build(), OK)
 
-    private fun post(path: String, body: Map<String, String>, expected: Set<Int>): String = send(
+    private fun post(path: String, body: Map<String, Any>, expected: Set<Int>): String = send(
         request(uri(path))
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(Gson().toJson(body), StandardCharsets.UTF_8))

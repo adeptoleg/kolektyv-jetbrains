@@ -25,6 +25,10 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>Tabs in the tool window: tasks, lessons and documentation — the project description, the rules and the Markdown
+      documents of the open project; a number shows how many wait for your decision.</li>
+  <li>«New task» with a choice of the work scheme and the models of its roles; «Update the documentation».</li>
+  <li>A draft task has the button «Start planning».</li>
   <li>Each task opens in its own editor tab, next to your files: split it beside the code, pin it, reopen it after a
       restart. The tab shows the room of the task with charts, project images in the feed and a full-width message field.</li>
   <li>Only the tasks of the open project: the plugin matches the project folder (also a git worktree) to a Kolektyv
