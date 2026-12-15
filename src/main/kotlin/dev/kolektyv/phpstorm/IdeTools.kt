@@ -4,7 +4,6 @@ import com.google.gson.Gson
 import com.intellij.codeInsight.daemon.HighlightDisplayKey
 import com.intellij.codeInspection.InspectionManager
 import com.intellij.codeInspection.LocalInspectionTool
-import com.intellij.codeInspection.ProblemDescriptor
 import com.intellij.codeInspection.ProblemDescriptorUtil
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.application.ReadAction
@@ -125,12 +124,20 @@ object IdeTools {
                 skipped[f.path] = "the IDE has no inspections for this file"
                 continue
             }
-            val before = if (f.before.isEmpty()) emptyList() else problems(project, f.path, f.before, failed).orEmpty()
+            val before = if (f.before.isEmpty()) null else problems(project, f.path, f.before, failed).orEmpty()
+            // only the inspections that worked on both texts: without the old text each old problem looks new
+            val ran = if (before == null) after.keys else after.keys intersect before.keys
+            if (ran.isEmpty()) {
+                skipped[f.path] = "no enabled inspection ran on this file"
+                continue
+            }
+            val now = ran.flatMap { after.getValue(it) }.sortedBy { it.first.line }
+            val was = before?.let { b -> ran.flatMap { b.getValue(it) } }.orEmpty()
             val vendor = readAction { hasPackages(project, f.path) }
             if (!vendor) noVendor = true
             inspected++
-            out += ChangeRules.added(before.map { it.first }, after.map { it.first }).filterNot { p ->
-                val name = after.first { it.first === p }.second
+            out += ChangeRules.added(was.map { it.first }, now.map { it.first }).filterNot { p ->
+                val name = now.first { it.first === p }.second
                 ChangeRules.unknownName(p.inspection) && (!vendor || name.lowercase() in declared)
             }
         }
@@ -142,8 +149,11 @@ object IdeTools {
         return InspectResult(out.take(ChangeRules.MAX_PROBLEMS), inspected, skipped, partial)
     }
 
-    /** The problems of [text] as the file [path] (each with the name it is about); null — no language for the file. */
-    private suspend fun problems(project: Project, path: String, text: String, failed: MutableSet<String>): List<Pair<IdeProblem, String>>? {
+    /**
+     * The problems of [text] as the file [path] (each with the name it is about), by the inspection that ran: one that
+     * failed is not there (it goes to [failed]); null — no language for the file.
+     */
+    private suspend fun problems(project: Project, path: String, text: String, failed: MutableSet<String>): Map<String, List<Pair<IdeProblem, String>>>? {
         val clean = StringUtil.convertLineSeparators(text)
         val psi = readAction { memoryFile(project, path, clean) } ?: return null
         val profile = InspectionProjectProfileManager.getInstance(project).inspectionProfile
@@ -158,8 +168,9 @@ object IdeTools {
         val manager = InspectionManager.getInstance(project)
         val lines = clean.split('\n')
         // the inspections want a progress indicator; a write (typing in the IDE) cancels the read, then it starts again
-        return tools.flatMap { w ->
-            reading {
+        val out = linkedMapOf<String, List<Pair<IdeProblem, String>>>()
+        for (w in tools) {
+            val found = reading {
                 val tool = w.tool as LocalInspectionTool
                 val found = try {
                     tool.processFile(psi, manager)
@@ -167,9 +178,8 @@ object IdeTools {
                     throw e
                 } catch (e: Exception) {
                     log.info("inspection ${w.shortName} failed on a text in memory", e)
-                    failed += w.shortName
-                    emptyList<ProblemDescriptor>()
-                }
+                    null
+                } ?: return@reading null
                 val severity = profile.getErrorLevel(HighlightDisplayKey.find(w.shortName)!!, psi).severity.name
                 found.filterNot { d -> d.psiElement?.let { tool.isSuppressedFor(it) } ?: true }.map { d ->
                     val el = d.psiElement
@@ -181,7 +191,9 @@ object IdeTools {
                     ) to about.trim().trimStart('$').substringAfterLast('\\')
                 }
             }
-        }.sortedBy { it.first.line }
+            if (found == null) failed += w.shortName else out[w.shortName] = found
+        }
+        return out
     }
 
     private suspend fun <T> reading(block: () -> T): T = withContext(Dispatchers.IO) {

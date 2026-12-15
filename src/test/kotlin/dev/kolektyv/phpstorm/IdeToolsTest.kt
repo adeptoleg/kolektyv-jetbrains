@@ -1,11 +1,28 @@
 package dev.kolektyv.phpstorm
 
+import com.intellij.codeInspection.InspectionManager
+import com.intellij.codeInspection.LocalInspectionTool
+import com.intellij.codeInspection.ProblemDescriptor
+import com.intellij.codeInspection.ProblemHighlightType
+import com.intellij.psi.PsiFile
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.jetbrains.php.lang.inspections.PhpUndefinedMethodInspection
 import com.jetbrains.php.lang.inspections.PhpUndefinedVariableInspection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+
+/** Finds a problem in every text, but breaks on the old one. */
+class FailsOnOldText : LocalInspectionTool() {
+    override fun getShortName() = "FailsOnOldText"
+    override fun getDisplayName() = "FailsOnOldText"
+    override fun getGroupDisplayName() = "Tests"
+    override fun isEnabledByDefault() = true
+    override fun checkFile(file: PsiFile, manager: InspectionManager, isOnTheFly: Boolean): Array<ProblemDescriptor> {
+        check(!file.text.contains("OLD")) { "broken on the old text" }
+        return arrayOf(manager.createProblemDescriptor(file.findElementAt(file.textLength - 3)!!, "always", false, emptyArray(), ProblemHighlightType.WARNING))
+    }
+}
 
 /** The real PHP support of the IDE on a small project: what the change adds, and who uses a symbol. */
 class IdeToolsTest : BasePlatformTestCase() {
@@ -73,6 +90,23 @@ class IdeToolsTest : BasePlatformTestCase() {
     fun testDeclaredNamesAreDeclarationsNotEveryVariable() {
         val names = ChangeRules.declared(listOf("<?php\nclass A { private ?int \$rate = 1; const int MAX = 2; function go(\$arg) { \$local = 1; } }"))
         assertEquals(setOf("a", "rate", "max", "go"), names - "int")
+    }
+
+    fun testAnInspectionThatFailedOnTheOldTextReportsNothingAsNew() {
+        myFixture.enableInspections(FailsOnOldText())
+        val old = "<?php\n// OLD\nfunction a() { return 1; }\n"
+        val new = old.replace("// OLD", "// new") + "function b() { return \$nope; }\n"
+        val r = inspect(ChangedFile("app/a.php", old, new))
+        assertEquals("the other inspections still count", listOf("PhpUndefinedVariableInspection"), r.problems.map { it.inspection })
+        assertTrue(r.partial, r.partial!!.contains("FailsOnOldText"))
+        // on a new file there is nothing to compare with: the same inspection counts
+        assertTrue(inspect(ChangedFile("app/b.php", "", new)).problems.any { it.inspection == "FailsOnOldText" })
+    }
+
+    fun testAFileWithNoEnabledInspectionIsNotInspected() {
+        val r = inspect(ChangedFile("notes.xml", "", "<a/>"))
+        assertEquals(0, r.inspected)
+        assertEquals(setOf("notes.xml"), r.skipped.keys)
     }
 
     fun testATextOfAModelCanNotHangTheRules() {
