@@ -65,8 +65,9 @@ class LessonsAwaitingTest {
         assertEquals(mapOf("project" to "01calc", "awaiting" to "human"), queries.single())
         assertEquals("thin evidence", mine.single().curatorReason)
         assertNull("nothing missed — no warning", status)
-        // the panel's button: shown with the count (CollectivePanel.renderScope)
-        assertEquals("Lessons to review (1)", I18n.message("lessons.button", mine.size))
+        // the tab «Lessons» lists it and shows the count (SideTabs)
+        assertEquals("Lessons (1)", SideRules.title(I18n.message("tab.lessons"), mine.size))
+        assertEquals(listOf(1L), SideRules.lessons(mine).map { it.open?.versionId })
     }
 
     @Test

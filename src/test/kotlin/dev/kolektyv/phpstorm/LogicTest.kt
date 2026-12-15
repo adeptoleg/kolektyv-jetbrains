@@ -88,6 +88,7 @@ class ApiUrlTest {
 class DecisionsTest {
     @Test
     fun taskDecisionsDependOnStatus() {
+        assertEquals(listOf("plan"), Decisions.forTask("draft"))
         assertEquals(listOf("approve", "reject"), Decisions.forTask("plan_review"))
         assertEquals(listOf("pause"), Decisions.forTask("running"))
         assertEquals(listOf("resume"), Decisions.forTask("paused"))

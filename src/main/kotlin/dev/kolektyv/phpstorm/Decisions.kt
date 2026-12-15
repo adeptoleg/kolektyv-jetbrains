@@ -4,6 +4,7 @@ import java.util.Locale
 
 /** Which decisions the tool window offers, and their Ukrainian button labels. */
 object Decisions {
+    const val PLAN = "plan"
     const val APPROVE = "approve"
     const val REJECT = "reject"
     const val PAUSE = "pause"
@@ -12,8 +13,9 @@ object Decisions {
     const val RETRY = "retry"
     const val CANCEL = "cancel"
 
-    /** Task decisions for a task [status]: approve / reject only in `plan_review`; pause / resume. */
+    /** Task decisions for a task [status]: plan (starts the planner) for a draft; approve / reject only in `plan_review`; pause / resume. */
     fun forTask(status: String): List<String> = when (status) {
+        TaskStatuses.DRAFT -> listOf(PLAN)
         TaskStatuses.PLAN_REVIEW -> listOf(APPROVE, REJECT)
         TaskStatuses.RUNNING, TaskStatuses.PLANNING -> listOf(PAUSE)
         TaskStatuses.PAUSED -> listOf(RESUME)
@@ -25,6 +27,7 @@ object Decisions {
         if (status == NODE_BLOCKED) listOf(ACCEPT, RETRY, CANCEL) else emptyList()
 
     fun label(decision: String): String = when (decision) {
+        PLAN -> I18n.message("decision.plan")
         APPROVE -> I18n.message("decision.approve")
         REJECT -> I18n.message("decision.reject")
         PAUSE -> I18n.message("decision.pause")
