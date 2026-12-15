@@ -740,26 +740,17 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     }
 
     /**
-     * Card thread, with each task list: what waits for the user in the scope of this window. An older server (404) is
-     * said in the tab; another failure keeps the last list — the status line already shows the connection state.
+     * Card thread, with each task list: what waits for the user in the scope of this window. The task list may work
+     * while this request fails, so the tab itself says the failure ([PlanningState.Failed]).
      */
     private fun loadPlanning(api: CollectiveApi, c: Connection, gen: Long) {
         val scope = ProjectScopes.getInstance(project).current(c.gen) ?: return
-        val answer = try {
-            if (scope == Scope.Unbound) PlanningState.Unknown else PlanningState.Known(api.planning((scope as? Scope.Bound)?.project?.id))
-        } catch (e: CollectiveApiException) {
-            if (e.status == 404) PlanningState.OldServer else return
-        } catch (e: PollStopped) {
-            throw e
-        } catch (e: CredentialReadFailed) {
-            throw e
-        } catch (_: RuntimeException) {
-            return
-        }
+        val answer = if (scope == Scope.Unbound) PlanningState.Unknown
+        else PlanningState.of { api.planning((scope as? Scope.Bound)?.project?.id) }
         uiLive(gen, c) {
             // the user may have changed the project while the server answered
             if (ProjectScopes.getInstance(project).current(uiConn) == scope) {
-                planning = answer
+                planning = answer.after(planning.takeIf { planningScope == scope } ?: PlanningState.Unknown)
                 planningScope = scope
                 renderScope()
             }

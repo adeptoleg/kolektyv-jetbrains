@@ -46,11 +46,37 @@ data class SideRow<T>(val text: String, val hint: String? = null, val open: T? =
     val header: Boolean get() = open == null
 }
 
-/** The last answer about the planning: nothing yet, a server without it, or the lists. */
+/** The last answer about the planning: nothing yet, a server without it, the lists, or a failure with the [Failed.last] lists. */
 sealed class PlanningState {
     data object Unknown : PlanningState()
     data object OldServer : PlanningState()
     data class Known(val planning: Planning) : PlanningState()
+    data class Failed(val message: String, val last: Planning?) : PlanningState()
+
+    /** The lists to show: after a failure the last ones, marked as not refreshed. */
+    val lists: Planning? get() = when (this) {
+        is Known -> planning
+        is Failed -> last
+        else -> null
+    }
+
+    /** This answer after [previous], the state of the same scope before it: a failure keeps the last lists. */
+    fun after(previous: PlanningState): PlanningState = if (this is Failed) copy(last = previous.lists) else this
+
+    companion object {
+        /** One request. A failure is said, never shown as an empty list; a stopped poll and an unreadable token go on to the caller. */
+        fun of(load: () -> Planning): PlanningState = try {
+            Known(load())
+        } catch (e: CollectiveApiException) {
+            if (e.status == 404) OldServer else Failed(e.message, null)
+        } catch (e: PollStopped) {
+            throw e
+        } catch (e: CredentialReadFailed) {
+            throw e
+        } catch (e: RuntimeException) {
+            Failed(I18n.message("error.unexpected_with", e.javaClass.simpleName), null)
+        }
+    }
 }
 
 /** The last answer about the structure of the bound project. */
@@ -71,6 +97,12 @@ object SideRules {
     val RULE_FILES = setOf("CLAUDE.md", "AGENTS.md", "GEMINI.md")
 
     fun title(name: String, waiting: Int): String = if (waiting > 0) "$name ($waiting)" else name
+
+    /** «Planning (2)»; after a failure «Planning (2?)» — the number may be old — or «Planning (?)». */
+    fun planningTitle(name: String, state: PlanningState): String {
+        val waiting = state.lists?.waiting?.size ?: 0
+        return if (state is PlanningState.Failed) "$name (${if (waiting > 0) waiting else ""}?)" else title(name, waiting)
+    }
 
     /** The rules of the project, then its documents as folders and files. */
     fun docs(files: List<String>): List<SideNode<String>> {
@@ -118,13 +150,12 @@ object SideRules {
 
     /** What waits for the user first, then the tasks that do not run yet; [everywhere] — name the project of each line. */
     fun planning(state: PlanningState, everywhere: Boolean): List<SideNode<TaskRef>> {
-        val p = when (state) {
-            PlanningState.Unknown -> return emptyList()
-            PlanningState.OldServer -> return listOf(SideNode(I18n.message("side.old_server"), key = "old"))
-            is PlanningState.Known -> state.planning
-        }
+        if (state == PlanningState.OldServer) return listOf(SideNode(I18n.message("side.old_server"), key = "old"))
+        val failure = (state as? PlanningState.Failed)?.let { SideNode<TaskRef>(I18n.message("error.prefix", it.message), key = "failed") }
+        val p = state.lists ?: return listOfNotNull(failure)
         fun where(project: String?) = project?.takeIf { everywhere && it.isNotBlank() }
         return buildList {
+            failure?.let(::add)
             if (p.waiting.isNotEmpty()) {
                 add(SideNode(I18n.message("planning.waiting"), p.waiting.size.toString(), kind = SideNode.Kind.GROUP, key = "waiting", children = p.waiting.mapIndexed { i, w ->
                     val kind = when (w.kind) {
@@ -244,7 +275,7 @@ class SideList<T : Any>(empty: String, private val onOpen: (T) -> Unit) : JPanel
  */
 object SideTabs {
     fun install(project: Project, toolWindow: ToolWindow, panel: CollectivePanel) {
-        val planning = SideTree<TaskRef>(I18n.message("planning.empty")) { panel.openTask(it) }
+        val planning = SideTree<TaskRef>("") { panel.openTask(it) }
         val lessons = SideList<Lesson>(I18n.message("lessons.empty")) { panel.openLesson(it) }
         val docs = SideTree<String>(I18n.message("docs.empty")) {
             if (!ProjectFiles.open(project, it, null)) {
@@ -283,6 +314,8 @@ object SideTabs {
         var structure: StructureState = StructureState.Unknown
         var structureOf: String? = null
         fun render() {
+            // «nothing waits» only after the server said so, not while the answer is awaited
+            planning.empty(if (state.planning is PlanningState.Known) I18n.message("planning.empty") else "")
             planning.show(SideRules.planning(state.planning, !state.bound))
             lessons.show(SideRules.lessons(state.lessons))
             update.isVisible = state.bound
@@ -290,7 +323,7 @@ object SideTabs {
             describe.isVisible = state.bound && state.knowledge != null && state.knowledge?.state != "collecting"
             docs.show(SideRules.docs(files))
             knowledge.show(SideRules.knowledge(state.knowledge, structure))
-            planningTab.displayName = SideRules.title(I18n.message("tab.planning"), (state.planning as? PlanningState.Known)?.planning?.waiting?.size ?: 0)
+            planningTab.displayName = SideRules.planningTitle(I18n.message("tab.planning"), state.planning)
             lessonsTab.displayName = SideRules.title(I18n.message("tab.lessons"), state.lessons.size)
             knowledgeTab.displayName = SideRules.title(I18n.message("knowledge.open"), state.docsWaiting)
         }

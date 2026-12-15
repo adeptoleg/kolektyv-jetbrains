@@ -79,6 +79,24 @@ class SideTabsTest {
         assertTrue(SideRules.planning(PlanningState.Known(Planning(emptyList(), emptyList())), false).isEmpty())
     }
 
+    /** Review of #16: the task list works, `/planning` answers 500 → 200 with a question → 500 → 200 without questions. */
+    @Test
+    fun aPlanningFailureIsSaidAndKeepsTheLastLists() {
+        fun error(): Planning = throw CollectiveApiException(500, "server_error", "HTTP 500")
+        val question = Planning(listOf(PlanningItem("question", "t1", "Оплата", "Яка назва?", null)), emptyList())
+        fun shown(s: PlanningState) = SideRules.planningTitle("Планування", s) to lines(SideRules.planning(s, false))
+
+        val first = PlanningState.of { error() }.after(PlanningState.Unknown)
+        assertEquals("Планування (?)" to listOf("Помилка: HTTP 500"), shown(first))
+        val second = PlanningState.of { question }.after(first)
+        assertEquals("Планування (1)" to listOf("Чекає вашого рішення", "  Питання: Яка назва?"), shown(second))
+        val third = PlanningState.of { error() }.after(second)
+        assertEquals("Планування (1?)" to listOf("Помилка: HTTP 500", "Чекає вашого рішення", "  Питання: Яка назва?"), shown(third))
+        assertEquals("a second failure keeps them too", shown(third), shown(PlanningState.of { error() }.after(third)))
+        assertEquals("Планування" to emptyList<String>(), shown(PlanningState.of { Planning(emptyList(), emptyList()) }.after(third)))
+        assertEquals(PlanningState.OldServer, PlanningState.of { throw CollectiveApiException(404, "not_found", "x") }.after(third))
+    }
+
     @Test
     fun theTitleSaysHowManyWait() {
         val k = Knowledge("p", "drafts", listOf(doc(1, "humans", "active")), listOf(doc(2, "models", "draft"), doc(3, "humans", "draft")), false)

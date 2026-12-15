@@ -100,6 +100,11 @@ class SideTree<T : Any>(empty: String, private val onOpen: (T) -> Unit) : JPanel
         }
     }
 
+    /** EDT: the [text] shown instead of an empty tree. */
+    fun empty(text: String) {
+        if (tree.emptyText.text != text) tree.emptyText.text = text
+    }
+
     /** EDT: rebuilds the tree only when it changed; what the user opened, closed or selected stays so. */
     fun show(nodes: List<SideNode<T>>) {
         if (nodes == shown) return
