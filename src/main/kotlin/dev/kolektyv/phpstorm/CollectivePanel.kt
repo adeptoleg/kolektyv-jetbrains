@@ -140,8 +140,10 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private var knowledge: Knowledge? = null
     /** Lesson drafts waiting for the user (EDT). */
     private var lessons: List<Lesson> = emptyList()
-    private val lessonsButton = JButton()
+    /** EDT: the tabs «Lessons» and «Documentation» ([SideTabs]) get the data this panel loads. */
+    var onSide: (SideState) -> Unit = {}
     private var appFound = false
+    private val newTaskButton = JButton(I18n.message("task.new"))
     private val openTab = JButton(I18n.message("tab.open"))
     private val header = JBLabel()
     private val decisionsPanel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0))
@@ -197,15 +199,14 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         }
         scopeChange.addActionListener { ScopeChooser.show(project, scopeChange) }
         setupButton.addActionListener { onSetup() }
-        lessonsButton.isVisible = false
-        lessonsButton.addActionListener { openLessons() }
+        newTaskButton.addActionListener { newTask() }
         // the text on its own line (it wraps to the panel width), the buttons under it: side by side the text of a
         // narrow tool window was squeezed into a column of single words
         val scopeRow = JPanel(BorderLayout(0, JBUI.scale(2))).apply {
             add(scopeLabel, BorderLayout.NORTH)
             // WrapLayout: in a narrow window the second button goes to the next row and the height counts it
             // (FlowLayout wrapped it but reported one row, so the row was cut off — review of PR #7)
-            add(SetupRow.buttons(setupButton, scopeChange, lessonsButton), BorderLayout.CENTER)
+            add(SetupRow.buttons(newTaskButton, setupButton, scopeChange), BorderLayout.CENTER)
             border = JBUI.Borders.emptyBottom(4)
         }
         val top = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
@@ -637,8 +638,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         knowledge = null
         lessons = emptyList()
         lessonsStatus = null
-        // the shared button may wait for an action of the old connection (it never reports back now)
+        // the shared buttons may wait for an action of the old connection (it never reports back now)
         setupButton.isEnabled = true
+        newTaskButton.isEnabled = true
         updatingPicker = true
         try {
             pickerModel.removeAllElements()
@@ -759,9 +761,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         }
     }
 
-    /** EDT: opens the lessons waiting for the user, each with «Схвалити» / «Відхилити». */
-    private fun openLessons() {
-        val list = lessons.takeIf { it.isNotEmpty() } ?: return
+    /** EDT: opens [lesson] with «Схвалити» / «Відхилити» above it. */
+    fun openLesson(lesson: Lesson) {
+        if (lesson !in lessons) return
         val conn = uiConn
         ApplicationManager.getApplication().executeOnPooledThread {
             val url = try {
@@ -769,7 +771,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             } catch (_: RuntimeException) {
                 null
             } ?: return@executeOnPooledThread
-            ui { if (uiConn == conn) LessonFiles.open(project, url, list) }
+            ui { if (uiConn == conn) LessonFiles.open(project, url, listOf(lesson)) }
         }
     }
 
@@ -829,12 +831,73 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         setupButton.isVisible = step != SetupStep.NONE
         setupButton.putClientProperty(SETUP_STEP, step)
         scopeChange.isVisible = Setup.canChooseScope(link, scope)
-        lessonsButton.text = I18n.message("lessons.button", lessons.size)
-        lessonsButton.isVisible = link == Link.OK && lessons.isNotEmpty()
+        newTaskButton.isVisible = link == Link.OK && scope is Scope.Bound
+        onSide(SideState(if (link == Link.OK) lessons else emptyList(), known.takeIf { link == Link.OK }, link == Link.OK && scope is Scope.Bound))
+    }
+
+    /**
+     * EDT: «Нова задача» in the bound project: reads the schemes, asks the user, creates the draft and, when the user
+     * wants it, starts the planner. The task opens in its tab also when only the planning failed (the draft exists).
+     */
+    fun newTask(type: String = "code", title: String = "", goal: String = "") {
+        val bound = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return
+        val conn = uiConn
+        newTaskButton.isEnabled = false
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val loaded = try {
+                val c = CollectiveConnection.read()
+                val schemes = try {
+                    CollectiveApi(c.url, c.token).schemes()
+                } catch (e: CollectiveApiException) {
+                    // a server before the schemes API: the task still gets the scheme of its type
+                    if (e.status == 404) WorkSchemes(emptyList(), emptyList()) else throw e
+                }
+                Result.success(c to schemes)
+            } catch (e: CredentialReadFailed) {
+                Result.failure(IllegalStateException(I18n.message("error.token_read", e.message)))
+            } catch (e: CollectiveApiException) {
+                Result.failure(e)
+            } catch (e: RuntimeException) {
+                Result.failure(IllegalStateException(I18n.message("error.unexpected_with", e.javaClass.simpleName)))
+            }
+            ui {
+                newTaskButton.isEnabled = true
+                val (c, schemes) = loaded.getOrElse {
+                    actionStatus.error(it.message ?: I18n.message("error.unexpected"))
+                    renderAction()
+                    return@ui
+                }
+                if (c.gen != conn || conn != uiConn) return@ui
+                val dialog = NewTaskDialog(project, c, schemes, type, title, goal)
+                if (dialog.showAndGet()) createTask(conn, bound.project.slug, dialog.result())
+            }
+        }
+    }
+
+    private fun createTask(conn: Long, slug: String, task: NewTask) {
+        var created: TaskCard? = null
+        newTaskButton.isEnabled = false
+        runAction(conn, I18n.message("task.created", task.title.trim()), onFinish = {
+            newTaskButton.isEnabled = true
+            created?.let { card ->
+                val current = (0 until pickerModel.size).map { pickerModel.getElementAt(it) }
+                setPickerEntries(listOf(card.summary) + current.filter { it.id != card.id })
+                picker.selectedIndex = 0
+                TaskTabs.open(project, card.id, card.title)
+            }
+        }) { s ->
+            s.ensure()
+            val card = s.api.createTask(slug, task)
+            created = card
+            if (task.planNow) {
+                s.ensure()
+                s.api.decideTask(card.id, Decisions.PLAN, CollectiveApi.DEFAULT_REASON)
+            }
+        }
     }
 
     /** EDT: «Зібрати знання» — after the user agreed to a model session (it costs money), the documenter starts. */
-    private fun collectKnowledge() {
+    fun collectKnowledge() {
         val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return
         val ok = com.intellij.openapi.ui.Messages.showOkCancelDialog(
             project, I18n.message("knowledge.collect_confirm", scope.project.name), I18n.message("knowledge.collect"),
@@ -881,6 +944,13 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
 
     /** EDT: the drafts (to approve) or the approved documents of the bound project, as Markdown files in the editor. */
     private fun openKnowledge(drafts: Boolean) {
+        knowledge?.let { openDocuments(if (drafts) it.drafts else it.active) }
+    }
+
+    /** EDT: opens one description of the bound project, as it was loaded. */
+    fun openDocument(doc: KnowledgeDoc) = openDocuments(listOf(doc))
+
+    private fun openDocuments(docs: List<KnowledgeDoc>) {
         val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return
         val k = knowledge?.takeIf { it.projectId == scope.project.id } ?: return
         val conn = uiConn
@@ -891,7 +961,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 null
             } ?: return@executeOnPooledThread
             ui {
-                if (uiConn == conn) KnowledgeFiles.open(project, url, k.projectId, scope.project.name, if (drafts) k.drafts else k.active)
+                if (uiConn == conn) KnowledgeFiles.open(project, url, k.projectId, scope.project.name, docs)
             }
         }
     }

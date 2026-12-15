@@ -102,7 +102,7 @@ object RoomRequests {
     private const val MAX_ID = 64
     private const val MAX_PATH = 1024
     private val DECISIONS = setOf(
-        Decisions.APPROVE, Decisions.REJECT, Decisions.PAUSE, Decisions.RESUME,
+        Decisions.PLAN, Decisions.APPROVE, Decisions.REJECT, Decisions.PAUSE, Decisions.RESUME,
         Decisions.ACCEPT, Decisions.RETRY, Decisions.CANCEL,
     )
     private val KEY = Regex("(task|node):[0-9a-z]{1,$MAX_ID}")
