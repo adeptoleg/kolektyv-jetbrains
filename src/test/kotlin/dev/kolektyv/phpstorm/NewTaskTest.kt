@@ -10,10 +10,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** «Нова задача» and the models of a scheme: what is read from the server and what is sent to it. */
 class NewTaskTest {
     private lateinit var server: HttpServer
+    private val postGate = CountDownLatch(1)
+    private var delayRoles = false
+    private var refuseRoles = false
+    private var failList = false
     private val posts = mutableListOf<Pair<String, String>>()
     private val schemes = """{"data":[
         {"id":1,"name":"code","description":"Код","task_types":["code"],"instance":true,"editable":true,
@@ -27,7 +34,10 @@ class NewTaskTest {
         server.createContext("/api/v1/") { ex ->
             val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
             if (ex.requestMethod == "POST") synchronized(posts) { posts += ex.requestURI.path to body }
+            if (delayRoles && ex.requestURI.path.endsWith("/roles")) postGate.await(10, TimeUnit.SECONDS)
             val (status, out) = when {
+                refuseRoles && ex.requestURI.path.endsWith("/roles") -> 409 to """{"message":"rule"}"""
+                failList && ex.requestMethod == "GET" -> 500 to "{}"
                 ex.requestMethod == "GET" -> 200 to schemes
                 ex.requestURI.path == "/api/v1/tasks" -> 201 to """{"data":{"id":"01new","title":"T","status":"draft"}}"""
                 else -> 200 to """{"data":{}}"""
@@ -36,6 +46,7 @@ class NewTaskTest {
             ex.sendResponseHeaders(status, bytes.size.toLong())
             ex.responseBody.use { it.write(bytes) }
         }
+        server.executor = Executors.newCachedThreadPool()
         server.start()
     }
 
@@ -83,6 +94,43 @@ class NewTaskTest {
         api().assignSchemeRoles(s.id, changes)
         assertEquals("/api/v1/schemes/1/roles", posts.single().first)
         assertEquals(JsonParser.parseString("""{"roles":{"worker":"","critic":"cli:claude@*/haiku"}}"""), JsonParser.parseString(posts.single().second))
+    }
+
+    @Test
+    fun noTaskIsCreatedWhileTheModelsAreBeingSaved() {
+        delayRoles = true
+        val all = api().schemes()
+        val done = CountDownLatch(1)
+        var outcome: ModelsOutcome? = null
+        val save = ModelsSave({ Thread(it).start() }, { it() }, {})
+        val create = { api().createTask("p", NewTask("T", "G", "code", null, null, true)); Unit }
+        assertTrue(save.start({ ModelsSave.send(api(), all, all.schemes[0], mapOf("worker" to "none")) }) { outcome = it; done.countDown() })
+        assertFalse("the POST of the roles is on its way", save.create(create))
+        assertFalse("one edit at a time", save.start({ error("a second save") }) {})
+        assertTrue(synchronized(posts) { posts.none { it.first == "/api/v1/tasks" } })
+        postGate.countDown()
+        assertTrue(done.await(10, TimeUnit.SECONDS))
+        assertTrue(outcome is ModelsOutcome.Saved)
+        assertTrue(save.create(create))
+        assertEquals(listOf("/api/v1/schemes/1/roles", "/api/v1/tasks"), posts.map { it.first })
+    }
+
+    @Test
+    fun aRefusedSaveAndAFailedRefreshAreDifferent() {
+        val all = api().schemes()
+        val roles = mapOf("worker" to "", "critic" to "none")
+        failList = true
+        val saved = ModelsSave.send(api(), all, all.schemes[0], roles) as ModelsOutcome.Saved
+        assertEquals(I18n.message("schemes.not_refreshed"), saved.warning)
+        assertEquals("the form shows what the server has now", listOf(null, "none"), saved.next.schemes[0].roles.map { it.occupant })
+        refuseRoles = true
+        assertTrue(ModelsSave.send(api(), all, all.schemes[0], roles) is ModelsOutcome.Failed)
+        // a crash of the save gives the form back too
+        val save = ModelsSave({ it() }, { it() }, {})
+        var out: ModelsOutcome? = null
+        save.start({ error("x") }) { out = it }
+        assertTrue(out is ModelsOutcome.Failed)
+        assertFalse(save.saving)
     }
 
     @Test

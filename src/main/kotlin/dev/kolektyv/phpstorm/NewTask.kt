@@ -2,6 +2,7 @@ package dev.kolektyv.phpstorm
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.project.Project
@@ -24,6 +25,7 @@ import java.awt.GridBagLayout
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
+import javax.swing.SwingConstants
 
 /** A role of a scheme: [occupant] — set by the scheme (null — not set), [default] — who works then. */
 data class SchemeRole(val role: String, val occupant: String?, val default: String)
@@ -115,6 +117,76 @@ object NewTaskRules {
     }
 }
 
+/** How the save of the models of a scheme ended. */
+sealed class ModelsOutcome {
+    /** The server has the new models; [warning] — the list could not be read again, [next] has the sent values. */
+    data class Saved(val next: WorkSchemes, val warning: String?) : ModelsOutcome()
+    data class Failed(val message: String) : ModelsOutcome()
+}
+
+/**
+ * The save of the models of a scheme from the new-task form. While it runs the form creates no task and opens no second
+ * edit: the planner must not start with the old models, nor after a save that the server refused unseen. EDT state.
+ */
+class ModelsSave(
+    private val background: (() -> Unit) -> Unit,
+    private val ui: (() -> Unit) -> Unit,
+    private val changed: () -> Unit,
+) {
+    var saving = false
+        private set
+
+    /** Runs [save] in the background, then [done] on the EDT; false — another save is still running. */
+    fun start(save: () -> ModelsOutcome, done: (ModelsOutcome) -> Unit): Boolean {
+        if (saving) return false
+        saving = true
+        changed()
+        background {
+            val outcome = try {
+                save()
+            } catch (e: Exception) {
+                ModelsOutcome.Failed(I18n.message("error.unexpected_with", e.javaClass.simpleName))
+            }
+            ui {
+                saving = false
+                changed()
+                done(outcome)
+            }
+        }
+        return true
+    }
+
+    /** Runs [create] only when no save is in progress. */
+    fun create(create: () -> Unit): Boolean {
+        if (saving) return false
+        create()
+        return true
+    }
+
+    companion object {
+        /** Off the EDT: sends [roles]. A failed read after the accepted POST is not a failed save. */
+        fun send(api: CollectiveApi, all: WorkSchemes, scheme: WorkScheme, roles: Map<String, String>): ModelsOutcome {
+            try {
+                api.assignSchemeRoles(scheme.id, roles)
+            } catch (e: CollectiveApiException) {
+                return ModelsOutcome.Failed(e.message ?: I18n.message("error.unexpected"))
+            }
+            return try {
+                ModelsOutcome.Saved(api.schemes(), null)
+            } catch (e: Exception) {
+                ModelsOutcome.Saved(applied(all, scheme.id, roles), I18n.message("schemes.not_refreshed"))
+            }
+        }
+
+        fun applied(all: WorkSchemes, id: Long, roles: Map<String, String>): WorkSchemes = all.copy(
+            schemes = all.schemes.map { s ->
+                if (s.id != id) s
+                else s.copy(roles = s.roles.map { if (it.role in roles) it.copy(occupant = roles.getValue(it.role).ifBlank { null }) else it })
+            },
+        )
+    }
+}
+
 /** «New task»: title, goal, type, scheme (with the models of its roles) and budget. */
 class NewTaskDialog(
     private val project: Project,
@@ -135,6 +207,12 @@ class NewTaskDialog(
     private val about = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
     private val budget = JBTextField().apply { emptyText.text = I18n.message("roles.source_config") }
     private val planNow = JBCheckBox(I18n.message("task.plan_now"), true)
+    private val save = ModelsSave(
+        background = { ApplicationManager.getApplication().executeOnPooledThread(it) },
+        // this dialog is modal: the result must reach it while it is open
+        ui = { ApplicationManager.getApplication().invokeLater(it, ModalityState.stateForComponent(goalArea), project.disposed) },
+        changed = ::renderScheme,
+    )
 
     init {
         setTitle(I18n.message("task.new"))
@@ -142,7 +220,7 @@ class NewTaskDialog(
         fill(null)
         schemeBox.addActionListener { renderScheme() }
         typeBox.addActionListener { renderScheme() }
-        models.addActionListener { shown()?.let { SchemeModelsDialog.edit(project, conn, it, all.suggestions, ::reload) } }
+        models.addActionListener { shown()?.let(::editModels) }
         init()
         renderScheme()
     }
@@ -163,7 +241,36 @@ class NewTaskDialog(
         // plain text only: a description from the server is never read as HTML
         about.putClientProperty("html.disable", true)
         about.text = s?.let { listOf(it.name, it.description).filter { t -> t.isNotBlank() }.joinToString(" — ") }.orEmpty()
-        models.isEnabled = s?.editable == true
+        if (save.saving) about.text = I18n.message("schemes.saving")
+        models.isEnabled = s?.editable == true && !save.saving
+        isOKActionEnabled = !save.saving
+    }
+
+    private fun editModels(scheme: WorkScheme) {
+        val roles = SchemeModelsDialog.ask(project, scheme, all.suggestions) ?: return
+        val known = all
+        save.start({
+            val current = try {
+                CollectiveConnection.read().gen == conn.gen
+            } catch (e: CredentialReadFailed) {
+                return@start ModelsOutcome.Failed(I18n.message("error.token_read", e.message))
+            }
+            if (current) ModelsSave.send(CollectiveApi(conn.url, conn.token), known, scheme, roles)
+            else ModelsOutcome.Failed(I18n.message("knowledge.other_server"))
+        }) { outcome ->
+            when (outcome) {
+                is ModelsOutcome.Saved -> {
+                    if (!isDisposed) reload(outcome.next)
+                    outcome.warning?.let { Messages.showWarningDialog(project, it, I18n.message("product.name")) }
+                }
+                is ModelsOutcome.Failed -> Messages.showErrorDialog(project, outcome.message, I18n.message("product.name"))
+            }
+        }
+    }
+
+    /** Also when the validation enabled the button again: no task while the models are on their way. */
+    override fun doOKAction() {
+        save.create { super.doOKAction() }
     }
 
     private fun reload(next: WorkSchemes) {
@@ -192,7 +299,8 @@ class NewTaskDialog(
     override fun getPreferredFocusedComponent(): JComponent = titleField
 
     override fun doValidate(): ValidationInfo? =
-        if (NewTaskRules.valid(titleField.text, goalArea.text, budget.text)) null
+        if (save.saving) ValidationInfo(I18n.message("schemes.saving"))
+        else if (NewTaskRules.valid(titleField.text, goalArea.text, budget.text)) null
         else ValidationInfo(I18n.message("task.required"), if (titleField.text.isBlank()) titleField else if (goalArea.text.isBlank()) goalArea else budget)
 
     fun result() = NewTask(titleField.text, goalArea.text, type(), chosen()?.name, NewTaskRules.budget(budget.text).getOrNull(), planNow.isSelected)
@@ -226,7 +334,10 @@ class SchemeModelsDialog(project: Project, private val scheme: WorkScheme, priva
         }
         return JPanel(BorderLayout(0, JBUI.scale(6))).apply {
             add(JBScrollPane(grid).apply { preferredSize = JBUI.size(720, 420); border = JBUI.Borders.empty() }, BorderLayout.CENTER)
-            add(JBLabel(I18n.message("roles.hint")).apply { foreground = UIUtil.getContextHelpForeground() }, BorderLayout.SOUTH)
+            add(JPanel(BorderLayout(0, JBUI.scale(4))).apply {
+                add(JBLabel(I18n.message("schemes.affects"), AllIcons.General.Warning, SwingConstants.LEADING), BorderLayout.NORTH)
+                add(JBLabel(I18n.message("roles.hint")).apply { foreground = UIUtil.getContextHelpForeground() }, BorderLayout.SOUTH)
+            }, BorderLayout.SOUTH)
         }
     }
 
@@ -234,34 +345,10 @@ class SchemeModelsDialog(project: Project, private val scheme: WorkScheme, priva
         NewTaskRules.roleChanges(scheme.roles, boxes.mapValues { (_, b) -> (b.editor.item ?: b.selectedItem)?.toString().orEmpty() })
 
     companion object {
-        /** EDT: edits [scheme], sends the changed roles within the connection [c], then gives the new list to [onSaved]. */
-        fun edit(project: Project, c: Connection, scheme: WorkScheme, suggestions: List<String>, onSaved: (WorkSchemes) -> Unit) {
+        /** EDT: the changed roles the user confirmed; null — cancelled or nothing changed. */
+        fun ask(project: Project, scheme: WorkScheme, suggestions: List<String>): Map<String, String>? {
             val dialog = SchemeModelsDialog(project, scheme, suggestions)
-            if (!dialog.showAndGet()) return
-            val todo = dialog.changes()
-            if (todo.isEmpty()) return
-            val app = ApplicationManager.getApplication()
-            // the new-task dialog is modal: the result must reach it while it is open
-            val modality = ModalityState.current()
-            app.executeOnPooledThread {
-                val next = try {
-                    if (CollectiveConnection.read().gen != c.gen) throw IllegalStateException(I18n.message("knowledge.other_server"))
-                    val api = CollectiveApi(c.url, c.token)
-                    api.assignSchemeRoles(scheme.id, todo)
-                    Result.success(api.schemes())
-                } catch (e: CollectiveApiException) {
-                    Result.failure(IllegalStateException(e.message))
-                } catch (e: CredentialReadFailed) {
-                    Result.failure(IllegalStateException(I18n.message("error.token_read", e.message)))
-                } catch (e: IllegalStateException) {
-                    Result.failure(e)
-                } catch (e: RuntimeException) {
-                    Result.failure(IllegalStateException(I18n.message("error.unexpected_with", e.javaClass.simpleName)))
-                }
-                app.invokeLater({
-                    next.onSuccess(onSaved).onFailure { Messages.showErrorDialog(project, it.message, I18n.message("product.name")) }
-                }, modality, project.disposed)
-            }
+            return if (dialog.showAndGet()) dialog.changes().ifEmpty { null } else null
         }
     }
 }
