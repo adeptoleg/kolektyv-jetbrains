@@ -182,7 +182,7 @@ object SideRules {
     }
 
     /** A task, its steps (a split step holds its parts), then the tasks that followed its review. */
-    private fun task(t: PlanningTask, everywhere: Boolean): SideNode<TaskRef> {
+    internal fun task(t: PlanningTask, everywhere: Boolean): SideNode<TaskRef> {
         fun step(s: PlanningStep): SideNode<TaskRef> = SideNode(
             s.title, if (s.attempts > 1) "${s.status} · ${s.attempts}" else s.status, TaskRef(t.id, t.title, t.status, s.id), s.steps.map(::step), key = s.id,
         )
@@ -284,7 +284,7 @@ class SideList<T : Any>(empty: String, private val onOpen: (T) -> Unit) : JPanel
 }
 
 /**
- * The tabs of the tool window: «Tasks» ([CollectivePanel]), «Planning», «Lessons», «Documentation» (the files of the IDE
+ * The tabs of the tool window: «Tasks» ([CollectivePanel]), «Planning», «Development plan» ([RoadmapPane]), «Lessons», «Documentation» (the files of the IDE
  * project) and «Knowledge» (what the Collective knows about it); a number — how many wait for the user.
  */
 object SideTabs {
@@ -331,10 +331,20 @@ object SideTabs {
         // The content is disposed with the tool window, so the panel stops polling when the project closes.
         tasksTab.setDisposer(panel)
         val planningTab = factory.createContent(pane(planning, control, room), I18n.message("tab.planning"), false)
+        lateinit var roadmapTab: com.intellij.ui.content.Content
+        var drafts = 0
+        fun roadmapTitle() = SideRules.title(I18n.message("tab.roadmap"), drafts)
+        val roadmap = RoadmapPane(project, panel) {
+            if (it != drafts) {
+                drafts = it
+                roadmapTab.displayName = roadmapTitle()
+            }
+        }
+        roadmapTab = factory.createContent(roadmap, roadmapTitle(), false)
         val lessonsTab = factory.createContent(lessons, I18n.message("tab.lessons"), false)
         val docsTab = factory.createContent(pane(docs, update), I18n.message("tab.docs"), false)
         val knowledgeTab = factory.createContent(pane(knowledge, describe), I18n.message("knowledge.open"), false)
-        listOf(tasksTab, planningTab, lessonsTab, docsTab, knowledgeTab).forEach {
+        listOf(tasksTab, planningTab, roadmapTab, lessonsTab, docsTab, knowledgeTab).forEach {
             it.isCloseable = false
             toolWindow.contentManager.addContent(it)
         }
@@ -370,6 +380,7 @@ object SideTabs {
         render()
         panel.onSide = {
             state = it
+            roadmap.bind(it.projectId)
             if (it.projectId != structureOf) {
                 structureOf = it.projectId
                 structure = StructureState.Unknown

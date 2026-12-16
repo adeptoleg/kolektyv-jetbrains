@@ -111,6 +111,30 @@ class CollectiveApi(
     /** `GET /api/v1/planning?project=<id>`: what waits for the user; a null [projectId] — every project; 404 — an older server. */
     fun planning(projectId: String?): Planning = PlanningJson.parse(get("/api/v1/planning", mapOf("project" to projectId)))
 
+    /** `GET /api/v1/projects/{id}/roadmap`: the development plan, its draft and the collection; 404 — an older server. */
+    fun roadmap(projectId: String): Roadmap = RoadmapJson.parse(get("/api/v1/projects/${seg(projectId)}/roadmap"))
+
+    /** `POST /api/v1/projects/{id}/roadmap`: a model reads the sources ([mode] — partial | older | full); 409 — a rule. */
+    fun collectRoadmap(projectId: String, mode: String) {
+        post("/api/v1/projects/${seg(projectId)}/roadmap", mapOf("mode" to mode), ACCEPTED)
+    }
+
+    /** `POST …/roadmap/changes`: [version] — the plan that the user saw (0 — there was none); another one is in force — 409. */
+    fun editRoadmap(projectId: String, version: Int, changes: List<Map<String, Any>>) {
+        post("/api/v1/projects/${seg(projectId)}/roadmap/changes", mapOf("version" to version, "changes" to changes), OK)
+    }
+
+    /** `POST …/roadmap/{roadmap}/decision`: promote | reject the draft [roadmapId]. */
+    fun decideRoadmap(projectId: String, roadmapId: String, decision: String) {
+        post("/api/v1/projects/${seg(projectId)}/roadmap/${seg(roadmapId)}/decision", mapOf("decision" to decision), OK)
+    }
+
+    /** `POST …/roadmap/items/{key}/task`: a draft task under an item of the plan. */
+    fun createRoadmapTask(projectId: String, key: String): TaskRef {
+        val t = CollectiveJson.parseTaskCard(post("/api/v1/projects/${seg(projectId)}/roadmap/items/${seg(key)}/task", emptyMap(), CREATED))
+        return TaskRef(t.id, t.title, t.status)
+    }
+
     /** `POST /api/v1/projects/{id}/knowledge`: starts the documenter role (a model session); 409 — already collecting. */
     fun collectKnowledge(projectId: String) {
         post("/api/v1/projects/${seg(projectId)}/knowledge", emptyMap(), ACCEPTED)
