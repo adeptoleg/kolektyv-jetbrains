@@ -86,7 +86,7 @@ data class RoadmapState(val map: Roadmap? = null, val error: String? = null) {
     fun after(previous: RoadmapState): RoadmapState = if (map == null) copy(map = previous.map) else this
 }
 
-/** What a line of the tab opens: an item of the plan ([draft] — of the draft, read only) or a task under it. */
+/** What a line of the tab «Planning» opens: an item of the plan ([draft] — of the draft, read only) or a task, under an item or beside the plan. */
 sealed class RoadmapTarget {
     data class Item(val item: RoadmapItem, val draft: Boolean) : RoadmapTarget()
     data class Work(val task: TaskRef) : RoadmapTarget()
@@ -106,7 +106,7 @@ data class RoadmapForm(
     }
 }
 
-/** Pure rules of the tab «Development plan». */
+/** Pure rules of the development plan and of the tab «Planning» that shows it. */
 object RoadmapRules {
     val STATUSES = listOf("planned", "active", "done", "dropped")
     /** The levels that the server accepts. */
@@ -126,6 +126,25 @@ object RoadmapRules {
             add(SideNode(I18n.message("roadmap.draft", d.version), kind = SideNode.Kind.GROUP, key = "draft", children = removed + d.items.map { node(it, true) }))
         }
         m.active?.let { a -> add(SideNode(I18n.message("roadmap.active", a.version), kind = SideNode.Kind.GROUP, key = "active", children = a.items.map { node(it, false) })) }
+    }
+
+    /**
+     * The whole tab: what waits for the user, the plan with the tasks of its items, then the tasks that belong to no item
+     * — a task stands once. Without a plan the tasks stand at the top level.
+     */
+    fun planning(s: RoadmapState, p: PlanningState, everyProject: Boolean = false): List<SideNode<RoadmapTarget>> {
+        fun ids(t: PlanningTask): List<String> = listOf(t.id) + t.iterations.flatMap(::ids)
+        val shown = s.map?.active?.flat().orEmpty().flatMap { (_, i) -> i.tasks.flatMap(::ids) }.toSet()
+        val (first, tasks) = SideRules.planning(p.without(shown), everyProject).partition { it.key in setOf("failed", "old", "waiting") }
+        val rest = tasks.map(::wrap)
+        val hasPlan = s.map?.active != null || s.map?.draft != null
+        val none = when {
+            everyProject -> "scope.one_project"
+            s.map != null && !hasPlan && !s.map.collecting -> "roadmap.none"
+            else -> null
+        }
+        return first.map(::wrap) + tree(s) + listOfNotNull(none?.let { SideNode(I18n.message(it), key = "none") }) +
+            if (hasPlan && rest.isNotEmpty()) listOf(SideNode(I18n.message("planning.other"), kind = SideNode.Kind.GROUP, key = "other", children = rest)) else rest
     }
 
     private fun node(i: RoadmapItem, draft: Boolean): SideNode<RoadmapTarget> {

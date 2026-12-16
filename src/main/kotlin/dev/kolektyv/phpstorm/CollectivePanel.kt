@@ -846,7 +846,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     }
 
     /** EDT: [decision] for a line of the tab «Planning»; sent only when the server state still allows it. */
-    fun decideTask(task: TaskRef, decision: String) {
+    override fun decideTask(task: TaskRef, decision: String) {
         val conn = uiConn
         val text = DialogText.plain(I18n.message("confirm.task", Decisions.label(decision), decision, task.title))
         if (com.intellij.openapi.ui.Messages.showYesNoDialog(project, text, I18n.message("product.name"), com.intellij.openapi.ui.Messages.getQuestionIcon())
@@ -960,9 +960,14 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         setupButton.putClientProperty(SETUP_STEP, step)
         scopeChange.isVisible = Setup.canChooseScope(link, scope)
         newTaskButton.isVisible = link == Link.OK && scope is Scope.Bound
+        val idle = link == Link.NO_TOKEN || link == Link.REJECTED || link == Link.UNREACHABLE || scope == Scope.Unbound
         onSide(SideState(if (link == Link.OK) lessons else emptyList(), known.takeIf { link == Link.OK }, link == Link.OK && scope is Scope.Bound,
-            planning.takeIf { link == Link.OK && scope == planningScope } ?: PlanningState.Unknown, (scope as? Scope.Bound)?.project?.id?.takeIf { link == Link.OK }))
+            planning.takeIf { link == Link.OK && scope == planningScope } ?: PlanningState.Unknown, (scope as? Scope.Bound)?.project?.id?.takeIf { link == Link.OK },
+            hint = text.takeIf { idle }, everyProject = link == Link.OK && scope == Scope.All, choose = scopeChange.isVisible && scope !is Scope.Bound))
     }
+
+    /** EDT: «Змінити…» of a side tab. */
+    override fun chooseProject(anchor: javax.swing.JComponent) = ScopeChooser.show(project, anchor)
 
     /**
      * EDT: «Нова задача» in the bound project: reads the schemes, asks the user, creates the draft and, when the user

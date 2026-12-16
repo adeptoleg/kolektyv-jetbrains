@@ -37,8 +37,8 @@ class RoadmapTest {
     fun theDraftComesFirstThenThePlanWithItsTasks() {
         assertEquals(
             listOf(
-                "Чернетка v22, чекає вашого рішення", "  Прибрано в чернетці [1]", "    Старе [зайве]", "  Нове [заплановано · новий]",
-                "План v21", "  Продаж [в роботі · 1/2]", "    Оплата [в роботі]", "      Кошик [done]", "        Сума [done]",
+                "Чернетка плану, редакція 22, чекає вашого рішення", "  Прибрано в чернетці [1]", "    Старе [зайве]", "  Нове [заплановано · новий]",
+                "План розвитку, редакція 21", "  Продаж [в роботі · 1/2]", "    Оплата [в роботі]", "      Кошик [done]", "        Сума [done]",
             ),
             lines(RoadmapRules.tree(RoadmapState(map))),
         )
@@ -48,6 +48,27 @@ class RoadmapTest {
         val odd = RoadmapJson.parse("""{"data":{"active":{"id":1,"version":1,"items":[{"key":"a","title":"A","status":"active","suggest":"<html>"}]}}}""")
         assertNull("an unknown status never becomes a button", odd.active!!.items[0].suggest)
         assertEquals(listOf("7", "8"), listOf(map.active!!.id, map.draft!!.id))
+    }
+
+    /** One tab: a task under an item is not repeated among the others, what waits stays on top. */
+    @Test
+    fun theTabShowsWhatWaitsThePlanAndTheOtherTasksOnce() {
+        val p = Planning(listOf(PlanningItem("question", "t1", "Кошик", "Яка назва?", null)), listOf(PlanningTask("t9", "Звіт", "draft", null)),
+            done = listOf(PlanningTask("t1", "Кошик", "done", null)))
+        val plan = RoadmapState(map.copy(draft = null))
+        assertEquals(
+            listOf("Чекає вашого рішення [1]", "  Питання: Яка назва? [Кошик]", "План розвитку, редакція 21", "  Продаж [в роботі · 1/2]", "    Оплата [в роботі]", "      Кошик [done]",
+                "        Сума [done]", "Інші задачі", "  Ще не у виконанні [1]", "    Звіт [draft]"),
+            lines(RoadmapRules.planning(plan, PlanningState.Known(p))),
+        )
+        val none = RoadmapState(map.copy(active = null, draft = null))
+        assertEquals(listOf("Чекає вашого рішення", "Плану ще немає: запустіть синхронізацію або додайте перший пункт", "Ще не у виконанні", "Завершено"),
+            RoadmapRules.planning(none, PlanningState.Known(p)).map { it.text })
+        assertEquals("every project: no plan to show", "Виберіть один проєкт, щоб побачити його план і знання",
+            RoadmapRules.planning(RoadmapState(), PlanningState.Known(p), everyProject = true)[1].text)
+        assertEquals("a failure of the tasks keeps the plan", listOf("Помилка: HTTP 500", "План розвитку, редакція 21"),
+            RoadmapRules.planning(plan, PlanningState.Failed("HTTP 500", null)).map { it.text })
+        assertTrue(RoadmapRules.planning(RoadmapState(), PlanningState.Unknown).isEmpty())
     }
 
     @Test

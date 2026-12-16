@@ -22,7 +22,7 @@ import javax.swing.JPanel
 import javax.swing.Timer
 import javax.swing.event.AncestorEvent
 
-/** What the tab needs from the window ([CollectivePanel]): the plan of the bound project, one action with it, and its tasks. EDT. */
+/** What the tab needs from the window ([CollectivePanel]): the plan of the bound project, one action with it, and the tasks. EDT. */
 interface RoadmapHost {
     /** [done] gets the project id of the answer. */
     fun loadRoadmap(done: (String, RoadmapState) -> Unit)
@@ -33,6 +33,11 @@ interface RoadmapHost {
     fun openTask(task: TaskRef)
 
     fun openStep(task: TaskRef, stepId: String)
+
+    /** Starts the planning, pauses or resumes a task, after a confirmation. */
+    fun decideTask(task: TaskRef, decision: String)
+
+    fun chooseProject(anchor: JComponent)
 }
 
 /** The questions of the tab to the user; every one is modal except [page]. EDT. */
@@ -67,8 +72,9 @@ private class IdeRoadmapDialogs(private val project: Project) : RoadmapDialogs {
 }
 
 /**
- * The tab «Development plan»: the plan of the bound project and the draft that waits for the user, with the collection
- * («Synchronize»), the changes of the user and tasks under an item. [onTitle] gets the number of drafts that wait.
+ * The tab «Planning»: what waits for the user, the development plan of the bound project (the draft first) with the tasks
+ * of its items, and the other tasks. The buttons follow the selected line: the collection («Synchronize»), the changes of
+ * the plan, a new task under an item; start, pause or resume a task. [onTitle] gets the number of drafts that wait.
  */
 class RoadmapPane(
     project: Project,
@@ -90,6 +96,7 @@ class RoadmapPane(
     private var settling = false
     private var projectId: String? = null
     private var state = RoadmapState()
+    private var side = SideState(emptyList(), null)
     private var picked: RoadmapTarget? = null
     /** An action is on its way: no second one. */
     private var busy = false
@@ -106,6 +113,11 @@ class RoadmapPane(
     private val mark = JButton().apply { addActionListener { selected()?.let { i -> i.suggest?.let { send(mapOf("op" to "update", "key" to i.key, "status" to it)) } } } }
     private val task = JButton(I18n.message("task.new")).apply { addActionListener { selected()?.let(::createTask) } }
     private val remove = JButton(I18n.message("roadmap.remove")).apply { addActionListener { selected()?.let(::askRemove) } }
+    /** Start the planning, pause or resume the task of the selected line. */
+    private val control = JButton().apply { addActionListener { work()?.let { t -> Decisions.fromTree(t.status)?.let { panel.decideTask(t, it) } } } }
+    private val room = JButton(I18n.message("tab.open")).apply { addActionListener { work()?.let(panel::openTask) } }
+    private val choose = JButton(I18n.message("scope.change")).apply { addActionListener { panel.chooseProject(this) } }
+    private val all = listOf(choose, sync, approve, reject, add, change, mark, task, remove, control, room)
     internal val tree = SideTree<RoadmapTarget>("", doubleClick = true, onSelect = { picked = it; buttons() }) {
         when (it) {
             is RoadmapTarget.Item -> dialogs.page(RoadmapRules.page(it.item))
@@ -117,7 +129,7 @@ class RoadmapPane(
 
     init {
         add(JPanel(BorderLayout()).apply {
-            add(SetupRow.buttons(sync, approve, reject, add, change, mark, task, remove), BorderLayout.CENTER)
+            add(SetupRow.buttons(*all.toTypedArray()), BorderLayout.CENTER)
             add(note, BorderLayout.SOUTH)
         }, BorderLayout.NORTH)
         add(tree, BorderLayout.CENTER)
@@ -130,6 +142,15 @@ class RoadmapPane(
             override fun ancestorRemoved(event: AncestorEvent) = timer.stop()
         })
         render()
+    }
+
+    /** EDT: what the window knows now. Changed tasks can stand under the items of the plan too: it is read again. */
+    fun update(s: SideState) {
+        val tasksChanged = s.planning != side.planning
+        side = s
+        if (s.projectId != projectId) return bind(s.projectId)
+        render()
+        if (tasksChanged && isShowing) load()
     }
 
     /** EDT: the Collective project of this window; null — none, or no connection. */
@@ -147,6 +168,8 @@ class RoadmapPane(
         load()
         lost?.let(::rescue)
     }
+
+    private fun work(): TaskRef? = (picked as? RoadmapTarget.Work)?.task
 
     /** The selected item of the approved plan: a draft is only read. */
     private fun selected(): RoadmapItem? = (picked as? RoadmapTarget.Item)?.takeIf { !it.draft }?.item
@@ -171,8 +194,9 @@ class RoadmapPane(
 
     private fun render() {
         val m = state.map
-        tree.empty(if (m != null && m.active == null && m.draft == null) I18n.message("roadmap.none") else "")
-        tree.show(RoadmapRules.tree(state))
+        // «nothing waits» only after the server said so, not while the answer is awaited
+        tree.empty(side.hint ?: if (side.planning is PlanningState.Known) I18n.message("planning.empty") else "")
+        tree.show(RoadmapRules.planning(state, side.planning, side.everyProject))
         note.text = if (m?.collecting == true) I18n.message("roadmap.collecting", m.round) else ""
         note.isVisible = note.text.isNotEmpty()
         onTitle(if (m?.draft != null) 1 else 0)
@@ -180,7 +204,7 @@ class RoadmapPane(
     }
 
     /** The buttons that the user sees now. */
-    internal fun shownButtons(): List<String> = listOf(sync, approve, reject, add, change, mark, task, remove).filter { it.isVisible && it.isEnabled }.map { it.text }
+    internal fun shownButtons(): List<String> = all.filter { it.isVisible && it.isEnabled }.map { it.text }
 
     private fun buttons() {
         val m = state.map
@@ -194,7 +218,12 @@ class RoadmapPane(
         i?.suggest?.let { mark.text = I18n.message("roadmap.mark", RoadmapRules.status(it)) }
         task.isVisible = i != null && RoadmapRules.canHaveTask(i)
         remove.isVisible = i != null && i.items.isEmpty() && i.tasks.isEmpty()
-        listOf(sync, approve, reject, add, change, mark, task, remove).forEach { it.isEnabled = !busy }
+        val decision = Decisions.fromTree(work()?.status)
+        control.isVisible = decision != null
+        decision?.let { control.text = Decisions.label(it) }
+        room.isVisible = work() != null
+        choose.isVisible = side.choose
+        (all - setOf(control, room, choose)).forEach { it.isEnabled = !busy }
     }
 
     private fun syncMenu() {

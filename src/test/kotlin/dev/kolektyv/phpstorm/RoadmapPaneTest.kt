@@ -5,7 +5,7 @@ import java.awt.image.BufferedImage
 import java.io.File
 import javax.imageio.ImageIO
 
-/** The tab «Development plan» with a server that answers when the test says so. */
+/** The tab «Planning» with a server that answers when the test says so. */
 class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
     private val answers = mutableListOf<(String, RoadmapState) -> Unit>()
     private val actions = mutableListOf<(String?) -> Unit>()
@@ -54,6 +54,10 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
 
     override fun openStep(task: TaskRef, stepId: String) = Unit
 
+    override fun decideTask(task: TaskRef, decision: String) = Unit
+
+    override fun chooseProject(anchor: javax.swing.JComponent) = Unit
+
     override fun setUp() {
         super.setUp()
         I18n.override = "uk"
@@ -91,6 +95,29 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertEquals(listOf("Синхронізація", "Додати пункт", "Змінити пункт", "Позначити: зроблено", "Нова задача", "Прибрати пункт"), p.shownButtons())
         p.pick("Ядро продажу")
         assertFalse("an item with parts is not removed", "Прибрати пункт" in p.shownButtons())
+    }
+
+    fun testATaskIsStartedAndOpenedFromTheSameTab() {
+        val p = pane()
+        val tasks = PlanningState.Known(Planning(emptyList(), listOf(PlanningTask("t9", "Звіт", "draft", null))))
+        p.update(SideState(emptyList(), null, bound = true, planning = tasks, projectId = "p1"))
+        answers.last()("p1", ready)
+        p.pick("Звіт")
+        assertEquals(listOf("Синхронізація", "Додати пункт", "Запустити планування", "Відкрити у вкладці"), p.shownButtons())
+        p.pick("Оплата")
+        assertFalse("Відкрити у вкладці" in p.shownButtons())
+    }
+
+    /** 2026-12-16: the folder was no Collective project, and the tab was empty without a word. */
+    fun testWithoutAProjectTheTabSaysWhyAndOffersTheChoice() {
+        val p = pane()
+        p.update(SideState(emptyList(), null, hint = "Ця тека — не проєкт Колективу", choose = true))
+        assertEquals("Ця тека — не проєкт Колективу", p.tree.tree.emptyText.text)
+        assertEquals(listOf("Змінити…"), p.shownButtons())
+        p.update(SideState(emptyList(), null, bound = true, projectId = "p1"))
+        answers.last()("p1", ready)
+        assertFalse("Змінити…" in p.shownButtons())
+        assertEquals("", p.tree.tree.emptyText.text)
     }
 
     fun testADraftIsDecidedButNotChanged() {
@@ -230,7 +257,8 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
     fun testPicture() {
         val file = System.getenv("KOLEKTYV_SHOT") ?: return
         val p = pane()
-        p.bind("p1")
+        p.update(SideState(emptyList(), null, bound = true, projectId = "p1", planning = PlanningState.Known(Planning(
+            listOf(PlanningItem("question", "t5", "Кошик", "Яка назва?", null)), listOf(PlanningTask("t9", "Звіт за місяць", "draft", null))))))
         answers.last()("p1", System.getenv("KOLEKTYV_SHOT_JSON")?.let { RoadmapState(RoadmapJson.parse(File(it).readText())) } ?: withDraft)
         p.pick(System.getenv("KOLEKTYV_SHOT_PICK") ?: "Оплата")
         p.setSize(620, 900)

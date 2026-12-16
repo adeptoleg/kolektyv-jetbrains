@@ -10,8 +10,11 @@ import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 
-/** A project of the Collective (`GET /api/v1/projects`). [repoPath] is the path on the machine of the core. */
-data class KolektyvProject(val id: String, val slug: String, val name: String, val repoPath: String)
+/**
+ * A project of the Collective (`GET /api/v1/projects`). [repoPath] is the path on the machine of the core; [syncFrom] —
+ * the live folder of the user that the core updates its clone from, when there is one.
+ */
+data class KolektyvProject(val id: String, val slug: String, val name: String, val repoPath: String, val syncFrom: String? = null)
 
 /**
  * Which tasks the IDE project shows.
@@ -36,7 +39,9 @@ sealed class Scope {
 }
 
 /**
- * Pure match of the IDE project folder to a Collective project by `repo_path`.
+ * Pure match of the IDE project folder to a Collective project by `repo_path`, or by `sync_from`: the Collective can work in
+ * a clone while the user has the live folder open. At the same depth `repo_path` wins; a live folder of several projects
+ * names none of them.
  *
  * Both sides are compared as real paths when they exist on this machine (symbolic links resolved), else normalized.
  * A Collective project matches when its folder is the IDE folder or a parent of it (the IDE opened a subfolder of
@@ -55,12 +60,16 @@ object ProjectMatch {
         return candidates.firstNotNullOfOrNull { c -> deepest(c, projects, real) }
     }
 
-    private fun deepest(dir: Path, projects: List<KolektyvProject>, real: (Path) -> Path): KolektyvProject? =
-        projects
-            .mapNotNull { p -> path(p.repoPath)?.let(real)?.let { p to it } }
+    private fun deepest(dir: Path, projects: List<KolektyvProject>, real: (Path) -> Path): KolektyvProject? {
+        fun holding(folder: (KolektyvProject) -> String?) = projects
+            .mapNotNull { p -> folder(p)?.let(::path)?.let(real)?.let { p to it } }
             .filter { (_, root) -> dir.startsWith(root) }
-            .maxByOrNull { (_, root) -> root.nameCount }
-            ?.first
+        val own = holding { it.repoPath }.maxByOrNull { (_, root) -> root.nameCount }
+        val live = holding { it.syncFrom }
+        val depth = live.maxOfOrNull { (_, root) -> root.nameCount } ?: return own?.first
+        if (own != null && own.second.nameCount >= depth) return own.first
+        return live.filter { (_, root) -> root.nameCount == depth }.singleOrNull()?.first ?: own?.first
+    }
 
     /**
      * [dir] translated into the main repository when it lies in a linked worktree: the nearest folder up from [dir]
@@ -134,7 +143,7 @@ object ProjectJson {
         val arr = if (root.isJsonArray) root.asJsonArray else root.asJsonObject.arr("data")
         return arr.filter { it.isJsonObject }.map { el ->
             val o = el.asJsonObject
-            KolektyvProject(o.str("id"), o.str("slug"), o.str("name"), o.str("repo_path"))
+            KolektyvProject(o.str("id"), o.str("slug"), o.str("name"), o.str("repo_path"), o.strOrNull("sync_from")?.takeIf { it.isNotBlank() })
         }.filter { it.slug.isNotEmpty() }
     }
 }

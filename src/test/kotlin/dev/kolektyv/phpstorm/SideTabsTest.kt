@@ -127,6 +127,7 @@ class SideTabsTest {
         val second = PlanningState.of { question }.after(first)
         assertEquals("Планування (1)" to listOf("Чекає вашого рішення", "  Питання: Яка назва?"), shown(second))
         val third = PlanningState.of { error() }.after(second)
+        assertEquals("a draft of the plan waits too", "Планування (2?)", SideRules.planningTitle("Планування", third, 1))
         assertEquals("Планування (1?)" to listOf("Помилка: HTTP 500", "Чекає вашого рішення", "  Питання: Яка назва?"), shown(third))
         assertEquals("a second failure keeps them too", shown(third), shown(PlanningState.of { error() }.after(third)))
         assertEquals("Планування" to emptyList<String>(), shown(PlanningState.of { Planning(emptyList(), emptyList()) }.after(third)))

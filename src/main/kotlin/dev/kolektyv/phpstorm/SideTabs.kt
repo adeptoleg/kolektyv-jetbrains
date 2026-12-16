@@ -36,6 +36,12 @@ data class SideState(
     val planning: PlanningState = PlanningState.Unknown,
     /** The Collective project of this folder: its structure belongs to it only. */
     val projectId: String? = null,
+    /** Why the tabs of a project are empty: no connection, or the folder is no Collective project. */
+    val hint: String? = null,
+    /** The window shows every project: what belongs to one project waits for a choice. */
+    val everyProject: Boolean = false,
+    /** The user can choose the project now. */
+    val choose: Boolean = false,
 ) {
     /** Drafts of the project description that wait for the user. */
     val docsWaiting: Int get() = knowledge?.drafts?.size ?: 0
@@ -58,6 +64,16 @@ sealed class PlanningState {
         is Known -> planning
         is Failed -> last
         else -> null
+    }
+
+    /** The same answer without the tasks [shown] somewhere else; what waits for the user stays. */
+    fun without(shown: Set<String>): PlanningState {
+        fun Planning.rest() = copy(tasks = tasks.filter { it.id !in shown }, active = active.filter { it.id !in shown }, done = done.filter { it.id !in shown })
+        return when (this) {
+            is Known -> Known(planning.rest())
+            is Failed -> copy(last = last?.rest())
+            else -> this
+        }
     }
 
     /** This answer after [previous], the state of the same scope before it: a failure keeps the last lists. */
@@ -98,9 +114,9 @@ object SideRules {
 
     fun title(name: String, waiting: Int): String = if (waiting > 0) "$name ($waiting)" else name
 
-    /** «Planning (2)»; after a failure «Planning (2?)» — the number may be old — or «Planning (?)». */
-    fun planningTitle(name: String, state: PlanningState): String {
-        val waiting = state.lists?.waiting?.size ?: 0
+    /** «Planning (2)» with the [drafts] of the plan; after a failure «Planning (2?)» — the number may be old — or «Planning (?)». */
+    fun planningTitle(name: String, state: PlanningState, drafts: Int = 0): String {
+        val waiting = (state.lists?.waiting?.size ?: 0) + drafts
         return if (state is PlanningState.Failed) "$name (${if (waiting > 0) waiting else ""}?)" else title(name, waiting)
     }
 
@@ -284,28 +300,11 @@ class SideList<T : Any>(empty: String, private val onOpen: (T) -> Unit) : JPanel
 }
 
 /**
- * The tabs of the tool window: «Tasks» ([CollectivePanel]), «Planning», «Development plan» ([RoadmapPane]), «Lessons», «Documentation» (the files of the IDE
+ * The tabs of the tool window: «Tasks» ([CollectivePanel]), «Planning» ([RoadmapPane]), «Lessons», «Documentation» (the files of the IDE
  * project) and «Knowledge» (what the Collective knows about it); a number — how many wait for the user.
  */
 object SideTabs {
     fun install(project: Project, toolWindow: ToolWindow, panel: CollectivePanel) {
-        var picked: TaskRef? = null
-        // one button that follows the selected line: start the planning, pause or resume its task
-        val control = JButton().apply {
-            isVisible = false
-            addActionListener { picked?.let { t -> Decisions.fromTree(t.status)?.let { panel.decideTask(t, it) } } }
-        }
-        val room = JButton(I18n.message("tab.open")).apply {
-            isVisible = false
-            addActionListener { picked?.let { panel.openTask(it) } }
-        }
-        val planning = SideTree<TaskRef>("", doubleClick = true, onSelect = {
-            picked = it
-            val decision = Decisions.fromTree(it?.status)
-            control.isVisible = decision != null
-            if (decision != null) control.text = Decisions.label(decision)
-            room.isVisible = it != null
-        }) { if (it.step == null) panel.openTask(it) else panel.openStep(it, it.step) }
         val lessons = SideList<Lesson>(I18n.message("lessons.empty")) { panel.openLesson(it) }
         val docs = SideTree<String>(I18n.message("docs.empty")) {
             if (!ProjectFiles.open(project, it, null)) {
@@ -317,6 +316,10 @@ object SideTabs {
                 is KnowledgeTarget.About -> panel.openDocument(it.doc)
                 is KnowledgeTarget.Show -> StructurePages.open(project, it.page)
             }
+        }
+        val choose = JButton(I18n.message("scope.change")).apply {
+            isVisible = false
+            addActionListener { panel.chooseProject(this) }
         }
         val describe = JButton(I18n.message("docs.describe")).apply { addActionListener { panel.collectKnowledge() } }
         val update = JButton(I18n.message("docs.update")).apply {
@@ -330,40 +333,38 @@ object SideTabs {
         val tasksTab = factory.createContent(panel, I18n.message("tab.tasks"), false)
         // The content is disposed with the tool window, so the panel stops polling when the project closes.
         tasksTab.setDisposer(panel)
-        val planningTab = factory.createContent(pane(planning, control, room), I18n.message("tab.planning"), false)
-        lateinit var roadmapTab: com.intellij.ui.content.Content
+        var state = SideState(emptyList(), null)
+        lateinit var planningTab: com.intellij.ui.content.Content
         var drafts = 0
-        fun roadmapTitle() = SideRules.title(I18n.message("tab.roadmap"), drafts)
-        val roadmap = RoadmapPane(project, panel) {
+        fun planningTitle() = SideRules.planningTitle(I18n.message("tab.planning"), state.planning, drafts)
+        val planning = RoadmapPane(project, panel) {
             if (it != drafts) {
                 drafts = it
-                roadmapTab.displayName = roadmapTitle()
+                planningTab.displayName = planningTitle()
             }
         }
-        roadmapTab = factory.createContent(roadmap, roadmapTitle(), false)
+        planningTab = factory.createContent(planning, planningTitle(), false)
         val lessonsTab = factory.createContent(lessons, I18n.message("tab.lessons"), false)
         val docsTab = factory.createContent(pane(docs, update), I18n.message("tab.docs"), false)
-        val knowledgeTab = factory.createContent(pane(knowledge, describe), I18n.message("knowledge.open"), false)
-        listOf(tasksTab, planningTab, roadmapTab, lessonsTab, docsTab, knowledgeTab).forEach {
+        val knowledgeTab = factory.createContent(pane(knowledge, choose, describe), I18n.message("knowledge.open"), false)
+        listOf(tasksTab, planningTab, lessonsTab, docsTab, knowledgeTab).forEach {
             it.isCloseable = false
             toolWindow.contentManager.addContent(it)
         }
 
-        var state = SideState(emptyList(), null)
         var files = emptyList<String>()
         var structure: StructureState = StructureState.Unknown
         var structureOf: String? = null
         fun render() {
-            // «nothing waits» only after the server said so, not while the answer is awaited
-            planning.empty(if (state.planning is PlanningState.Known) I18n.message("planning.empty") else "")
-            planning.show(SideRules.planning(state.planning, !state.bound))
             lessons.show(SideRules.lessons(state.lessons))
             update.isVisible = state.bound
             // one collection at a time: the server refuses a second one while the documenter works
             describe.isVisible = state.bound && state.knowledge != null && state.knowledge?.state != "collecting"
             docs.show(SideRules.docs(files))
+            choose.isVisible = state.choose
+            knowledge.empty(state.hint ?: I18n.message(if (state.everyProject) "scope.one_project" else "docs.empty"))
             knowledge.show(SideRules.knowledge(state.knowledge, structure))
-            planningTab.displayName = SideRules.planningTitle(I18n.message("tab.planning"), state.planning)
+            planningTab.displayName = planningTitle()
             lessonsTab.displayName = SideRules.title(I18n.message("tab.lessons"), state.lessons.size)
             knowledgeTab.displayName = SideRules.title(I18n.message("knowledge.open"), state.docsWaiting)
         }
@@ -380,7 +381,7 @@ object SideTabs {
         render()
         panel.onSide = {
             state = it
-            roadmap.bind(it.projectId)
+            planning.update(it)
             if (it.projectId != structureOf) {
                 structureOf = it.projectId
                 structure = StructureState.Unknown
