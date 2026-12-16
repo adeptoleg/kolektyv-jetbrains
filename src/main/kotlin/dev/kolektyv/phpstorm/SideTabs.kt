@@ -169,11 +169,25 @@ object SideRules {
                 }))
             }
             if (p.tasks.isNotEmpty()) {
-                add(SideNode(I18n.message("planning.tasks"), p.tasks.size.toString(), kind = SideNode.Kind.GROUP, key = "tasks", children = p.tasks.map {
-                    SideNode(it.title, listOfNotNull(it.status, where(it.project)).joinToString(" · "), TaskRef(it.id, it.title), key = it.id)
-                }))
+                add(SideNode(I18n.message("planning.tasks"), p.tasks.size.toString(), kind = SideNode.Kind.GROUP, key = "tasks", children = p.tasks.map { task(it, everywhere) }))
             }
+            if (p.active.isNotEmpty()) {
+                add(SideNode(I18n.message("planning.active"), p.active.size.toString(), kind = SideNode.Kind.GROUP, key = "active", children = p.active.map { task(it, everywhere) }))
+            }
+            if (p.done.isNotEmpty()) {
+                add(SideNode(I18n.message("planning.done"), p.done.size.toString(), kind = SideNode.Kind.GROUP, key = "done", children = p.done.map { task(it, everywhere) }))
+            }
+            if (p.truncated) add(SideNode(I18n.message("planning.older"), key = "older"))
         }
+    }
+
+    /** A task, its steps (a split step holds its parts), then the tasks that followed its review. */
+    private fun task(t: PlanningTask, everywhere: Boolean): SideNode<TaskRef> {
+        fun step(s: PlanningStep): SideNode<TaskRef> = SideNode(
+            s.title, if (s.attempts > 1) "${s.status} · ${s.attempts}" else s.status, TaskRef(t.id, t.title, t.status, s.id), s.steps.map(::step), key = s.id,
+        )
+        val hint = listOfNotNull(t.status, t.project?.takeIf { everywhere && it.isNotBlank() }).joinToString(" · ")
+        return SideNode(t.title, hint, TaskRef(t.id, t.title, t.status), t.steps.map(::step) + t.iterations.map { task(it, false) }, key = t.id)
     }
 
     fun lessons(all: List<Lesson>): List<SideRow<Lesson>> =
@@ -275,7 +289,23 @@ class SideList<T : Any>(empty: String, private val onOpen: (T) -> Unit) : JPanel
  */
 object SideTabs {
     fun install(project: Project, toolWindow: ToolWindow, panel: CollectivePanel) {
-        val planning = SideTree<TaskRef>("") { panel.openTask(it) }
+        var picked: TaskRef? = null
+        // one button that follows the selected line: start the planning, pause or resume its task
+        val control = JButton().apply {
+            isVisible = false
+            addActionListener { picked?.let { t -> Decisions.fromTree(t.status)?.let { panel.decideTask(t, it) } } }
+        }
+        val room = JButton(I18n.message("tab.open")).apply {
+            isVisible = false
+            addActionListener { picked?.let { panel.openTask(it) } }
+        }
+        val planning = SideTree<TaskRef>("", onSelect = {
+            picked = it
+            val decision = Decisions.fromTree(it?.status)
+            control.isVisible = decision != null
+            if (decision != null) control.text = Decisions.label(decision)
+            room.isVisible = it != null
+        }) { if (it.step == null) panel.openTask(it) else panel.openStep(it, it.step) }
         val lessons = SideList<Lesson>(I18n.message("lessons.empty")) { panel.openLesson(it) }
         val docs = SideTree<String>(I18n.message("docs.empty")) {
             if (!ProjectFiles.open(project, it, null)) {
@@ -292,18 +322,18 @@ object SideTabs {
         val update = JButton(I18n.message("docs.update")).apply {
             addActionListener { panel.newTask("docs", I18n.message("docs.update"), I18n.message("docs.update_goal")) }
         }
-        fun pane(button: JButton, content: JPanel) = JPanel(BorderLayout()).apply {
-            add(SetupRow.buttons(button), BorderLayout.NORTH)
+        fun pane(content: JPanel, vararg buttons: JButton) = JPanel(BorderLayout()).apply {
+            add(SetupRow.buttons(*buttons), BorderLayout.NORTH)
             add(content, BorderLayout.CENTER)
         }
         val factory = ContentFactory.getInstance()
         val tasksTab = factory.createContent(panel, I18n.message("tab.tasks"), false)
         // The content is disposed with the tool window, so the panel stops polling when the project closes.
         tasksTab.setDisposer(panel)
-        val planningTab = factory.createContent(planning, I18n.message("tab.planning"), false)
+        val planningTab = factory.createContent(pane(planning, control, room), I18n.message("tab.planning"), false)
         val lessonsTab = factory.createContent(lessons, I18n.message("tab.lessons"), false)
-        val docsTab = factory.createContent(pane(update, docs), I18n.message("tab.docs"), false)
-        val knowledgeTab = factory.createContent(pane(describe, knowledge), I18n.message("knowledge.open"), false)
+        val docsTab = factory.createContent(pane(docs, update), I18n.message("tab.docs"), false)
+        val knowledgeTab = factory.createContent(pane(knowledge, describe), I18n.message("knowledge.open"), false)
         listOf(tasksTab, planningTab, lessonsTab, docsTab, knowledgeTab).forEach {
             it.isCloseable = false
             toolWindow.contentManager.addContent(it)

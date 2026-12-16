@@ -25,6 +25,8 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>«Planning» shows running and finished tasks as a tree down to the steps, with the details of each step; start, pause
+      and resume a task from there.</li>
   <li>Fixed: the tabs «Knowledge» and «Planning» could stay empty for up to a minute after the tool window opened.</li>
   <li>Read-only tools for the Kolektyv roles on the MCP server of the IDE: new inspection problems of a change and the
       usages of a symbol, without opening the task folder. Task folders are taken out of the recent projects.</li>

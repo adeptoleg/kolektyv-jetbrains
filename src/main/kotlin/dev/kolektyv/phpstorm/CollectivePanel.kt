@@ -800,6 +800,31 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         picker.selectedIndex = i
     }
 
+    /** EDT: opens the read-only page of a step: its goal, check, state and last events. */
+    fun openStep(task: TaskRef, stepId: String) {
+        var page: Page? = null
+        runAction(uiConn, null, onFinish = { page?.let { StructurePages.open(project, it) } }) { s ->
+            val step = s.api.step(task.id, stepId) ?: throw CollectiveApiException(404, "not_found", I18n.message("error.stale_decision"))
+            page = StepPage.page(step)
+        }
+    }
+
+    /** EDT: [decision] for a line of the tab «Planning»; sent only when the server state still allows it. */
+    fun decideTask(task: TaskRef, decision: String) {
+        val conn = uiConn
+        val text = I18n.message("confirm.task", Decisions.label(decision), decision, task.title)
+        if (com.intellij.openapi.ui.Messages.showYesNoDialog(project, text, I18n.message("product.name"), com.intellij.openapi.ui.Messages.getQuestionIcon())
+            != com.intellij.openapi.ui.Messages.YES) return
+        runDecision(conn, CardViews.taskKey(task.id)) { s ->
+            if (decision != Decisions.fromTree(s.api.task(task.id).status)) {
+                throw CollectiveApiException(409, "stale_decision", I18n.message("error.stale_decision"))
+            }
+            s.ensure()
+            s.api.decideTask(task.id, decision, CollectiveApi.DEFAULT_REASON)
+            planningOf = null   // the next tick asks the planning again: the tree shows the new state
+        }
+    }
+
     /** Card thread: the lesson drafts waiting for the user, when [LessonState] says it is due; a failure waits a minute. */
     private fun loadLessons(api: CollectiveApi, c: Connection, gen: Long) {
         val state = LessonState.getInstance(project)
@@ -1450,7 +1475,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
      */
     private fun runAction(
         conn: Long,
-        done: String,
+        /** Said after a success; null — the result speaks for itself (a page opens). */
+        done: String?,
         onSuccess: () -> Unit = {},
         onFinish: () -> Unit = {},
         call: (ActionScope) -> Unit,
@@ -1491,7 +1517,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                 onFinish()
                 if (outcome == null) onSuccess()
                 if (resultId == actionSeq) {
-                    if (outcome == null) actionStatus.success(done) else actionStatus.error(outcome.toString())
+                    if (outcome != null) actionStatus.error(outcome.toString()) else if (done != null) actionStatus.success(done)
                     renderAction()
                 }
                 pollNow()

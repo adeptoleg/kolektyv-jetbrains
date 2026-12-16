@@ -161,6 +161,14 @@ class CollectiveApi(
         get("/api/v1/events", mapOf("task" to taskId, "after" to after?.toString(), "limit" to limit.toString())),
     )
 
+    /** The step [stepId] of a task with its last events; null — the task has no such step any more. */
+    fun step(taskId: String, stepId: String): StepDetails? {
+        val task = get("/api/v1/tasks/${seg(taskId)}")
+        // «before» the largest id: the newest events, not the first ones
+        val events = get("/api/v1/events", mapOf("task" to taskId, "node" to stepId, "before" to Long.MAX_VALUE.toString(), "limit" to "50"))
+        return StepPage.parse(task, stepId, CollectiveJson.parseFeedPage(events).events)
+    }
+
     fun decideTask(taskId: String, decision: String, reason: String = DEFAULT_REASON) {
         post("/api/v1/tasks/${seg(taskId)}/decision", mapOf("decision" to decision, "reason" to reason), OK)
     }

@@ -49,7 +49,12 @@ object PathTree {
 }
 
 /** A tree of [SideNode]s: a click or Enter opens an entry, and opens or closes a folder. */
-class SideTree<T : Any>(empty: String, private val onOpen: (T) -> Unit) : JPanel(BorderLayout()) {
+class SideTree<T : Any>(
+    empty: String,
+    /** The entry of the selected line, null without one; called again after the tree changed. */
+    private val onSelect: (T?) -> Unit = {},
+    private val onOpen: (T) -> Unit,
+) : JPanel(BorderLayout()) {
     private val top = DefaultMutableTreeNode()
     private val model = DefaultTreeModel(top)
     internal val tree = Tree(model)
@@ -82,6 +87,7 @@ class SideTree<T : Any>(empty: String, private val onOpen: (T) -> Unit) : JPanel
                 if (e.button == MouseEvent.BUTTON1) tree.getPathForLocation(e.x, e.y)?.let(::activate)
             }
         })
+        tree.addTreeSelectionListener { onSelect(nodeOf(tree.selectionPath?.lastPathComponent)?.open) }
         tree.registerKeyboardAction({ tree.selectionPath?.let(::activate) }, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), WHEN_FOCUSED)
         add(JBScrollPane(tree), BorderLayout.CENTER)
     }
@@ -129,5 +135,6 @@ class SideTree<T : Any>(empty: String, private val onOpen: (T) -> Unit) : JPanel
             }
         }
         restore(TreePath(top))
+        onSelect(nodeOf(tree.selectionPath?.lastPathComponent)?.open)
     }
 }
