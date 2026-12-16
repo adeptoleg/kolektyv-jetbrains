@@ -20,7 +20,7 @@ class RoadmapTest {
     }
 
     private val map = RoadmapJson.parse(
-        """{"data":{"collect":{"state":"submitted","mode":"older","round":4,"error":null},"unread_sessions":3,"more":false,
+        """{"data":{"collect":{"state":"submitted","mode":"older","round":4,"error":null},"unread_sessions":3,"more":false,"has_older":true,
         "active":{"id":7,"version":21,"collected_at":"2026-12-16T16:00:00+00:00","summary":"с","removed":[],"items":[
           {"key":"shop","parent":null,"title":"Продаж","status":"active","done":1,"total":2,"items":[
             {"key":"pay","parent":"shop","title":"Оплата","summary":"Картка","details":"Stripe ``` і Mollie","status":"active","suggest":"done","prs":[3],
@@ -106,12 +106,22 @@ class RoadmapTest {
         assertEquals(emptyList<String>(), RoadmapRules.parents(null, null))
     }
 
+    /** kolektyv#146: `more` can mean new sessions only, and the server refuses `older` then. */
+    @Test
+    fun olderIsOfferedOnlyWhenTheServerSaysSo() {
+        fun modes(fields: String) = RoadmapRules.modes(RoadmapJson.parse("""{"data":{"active":{"id":1,"version":1,"items":[]},$fields}}"""))
+        assertEquals(listOf("partial", "full"), modes(""""more":true,"unread_sessions":0,"has_older":false"""))
+        assertEquals("only documents are left", listOf("partial", "older", "full"), modes(""""more":true,"unread_sessions":0,"has_older":true"""))
+        assertEquals("an older server does not say it", listOf("partial", "full"), modes(""""more":true,"unread_sessions":0"""))
+        assertEquals(listOf("partial", "older", "full"), modes(""""more":true,"unread_sessions":2"""))
+    }
+
     @Test
     fun theMenuOffersOnlyWhatTheServerAccepts() {
         val ready = map.copy(draft = null)
         assertEquals("a draft waits: only older sessions can be added", listOf("older"), RoadmapRules.modes(map))
         assertEquals(listOf("partial", "older", "full"), RoadmapRules.modes(ready))
-        assertEquals(listOf("partial", "full"), RoadmapRules.modes(ready.copy(unread = 0)))
+        assertEquals(listOf("partial", "full"), RoadmapRules.modes(ready.copy(hasOlder = false)))
         assertEquals(listOf("full"), RoadmapRules.modes(ready.copy(active = null)))
         assertEquals(emptyList<String>(), RoadmapRules.modes(ready.copy(collect = "collecting")))
         assertEquals(listOf(true, false, false), listOf(pay, pay.copy(status = "done"), map.active!!.item("shop")!!).map(RoadmapRules::canHaveTask))

@@ -6,9 +6,39 @@ import java.io.File
 import javax.imageio.ImageIO
 
 /** The tab «Development plan» with a server that answers when the test says so. */
-class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost {
+class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
     private val answers = mutableListOf<(String, RoadmapState) -> Unit>()
     private val actions = mutableListOf<(String?) -> Unit>()
+    private val calls = mutableListOf<(CollectiveApi, String) -> Unit>()
+    private val forms = mutableListOf<RoadmapForm>()
+    private val pages = mutableListOf<Page>()
+    private val errors = mutableListOf<String>()
+    /** What happens while a dialog is open, and the answer of the user. */
+    private var onForm: (RoadmapForm) -> RoadmapForm? = { null }
+    private var whileAsked: () -> Unit = {}
+
+    override fun form(was: RoadmapItem?, form: RoadmapForm, parents: List<Pair<Int, RoadmapItem>>): RoadmapForm? {
+        forms += form
+        return onForm(form)
+    }
+
+    override fun reason(text: String): String? {
+        whileAsked()
+        return "зайве"
+    }
+
+    override fun confirm(text: String, title: String): Boolean {
+        whileAsked()
+        return true
+    }
+
+    override fun error(text: String) {
+        errors += text
+    }
+
+    override fun page(page: Page) {
+        pages += page
+    }
     private val titles = mutableListOf<Int>()
 
     override fun loadRoadmap(done: (String, RoadmapState) -> Unit) {
@@ -17,6 +47,7 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost {
 
     override fun changeRoadmap(projectId: String, call: (CollectiveApi, String) -> Unit, done: (String?) -> Unit) {
         actions += done
+        calls += call
     }
 
     override fun openTask(task: TaskRef) = Unit
@@ -39,10 +70,10 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost {
     private val pay = RoadmapItem("pay", "shop", "Оплата", "active", suggest = "done")
     private val plan = RoadmapVersion("7", 21, "2026-12-16T16:00:00+00:00", "", emptyList(),
         listOf(RoadmapItem("shop", null, "Ядро продажу", "active", total = 2, done = 1, items = listOf(pay, RoadmapItem("tax", "shop", "Податки", "done")))))
-    private val ready = RoadmapState(Roadmap(plan, null, "submitted", 1, null, 3, false))
+    private val ready = RoadmapState(Roadmap(plan, null, "submitted", 1, null, 3, true))
     private val withDraft = RoadmapState(ready.map!!.copy(draft = plan.copy(id = "8", version = 22)))
 
-    private fun pane() = RoadmapPane(project, this) { titles += it }
+    private fun pane() = RoadmapPane(project, this, this) { titles += it }
 
     private fun RoadmapPane.pick(text: String) {
         for (row in generateSequence(0) { it + 1 }.takeWhile { it < tree.tree.rowCount }) tree.tree.expandRow(row)
@@ -86,10 +117,113 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost {
         val before = answers.size
         actions.last()(null)
         assertEquals("the plan is read again after an action", before + 1, answers.size)
+        assertEquals("until then the old plan takes no action", emptyList<String>(), p.shownButtons())
+        answers.last()("p2", ready)
         assertEquals(listOf("Синхронізація", "Додати пункт"), p.shownButtons())
         p.bind(null)
         assertEquals(0, p.tree.tree.rowCount)
         assertEquals(0, titles.last())
+    }
+
+    private fun next(version: Int, items: List<RoadmapItem> = plan.items) = RoadmapState(ready.map!!.copy(active = plan.copy(version = version, items = items)))
+
+    /** The user types a title, the server refuses (409); [after] — the pane waits for the plan again. */
+    private fun refused(after: (RoadmapPane) -> Unit) {
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", ready)
+        onForm = { it.copy(title = "Моя назва") }
+        p.edit(pay, RoadmapForm.of(pay))
+        onForm = { null }
+        actions.last()("План уже змінився")
+        assertEquals(listOf("План уже змінився"), errors)
+        assertEquals("the form waits for the plan", 1, forms.size)
+        after(p)
+    }
+
+    /** Review of #20: a second GET (the timer, the tab shown again) must not take the form away. */
+    fun testARefusedChangeComesBackOnceWhateverTheOrderOfTheAnswers() {
+        for (newestFirst in listOf(true, false)) {
+            listOf(answers, actions, calls, forms, errors).forEach { it.clear() }
+            refused { p ->
+                p.load()
+                val (first, second) = answers.takeLast(2)
+                val changed = next(22, listOf(plan.items[0].copy(items = listOf(pay.copy(details = "Нове")))))
+                (if (newestFirst) listOf(second, first) else listOf(first, second)).forEach { it("p1", changed) }
+                assertEquals("newest first: $newestFirst", 2, forms.size)
+                assertEquals("what the user typed over the new plan", RoadmapForm("Моя назва", details = "Нове", status = "active", parent = "shop"), forms.last())
+                p.load()
+                answers.last()("p1", changed)
+                assertEquals("only once", 2, forms.size)
+            }
+        }
+    }
+
+    fun testTheTextIsNotLostWhenTheItemOrTheProjectIsGone() {
+        refused { p ->
+            answers.last()("p1", next(22, emptyList()))
+            assertEquals(1, forms.size)
+            assertTrue(pages.last().text, "Моя назва" in pages.last().text)
+            p.bind(null)
+            assertEquals(1, pages.size)
+        }
+        listOf(answers, actions, forms, errors, pages).forEach { it.clear() }
+        refused { p ->
+            p.bind("p2")
+            assertEquals("another project: the text stays as a page", 1, pages.size)
+        }
+    }
+
+    fun testTheProjectChangedWhileTheChangeWasOnItsWay() {
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", ready)
+        onForm = { it.copy(title = "Моя назва") }
+        p.edit(pay, RoadmapForm.of(pay))
+        p.bind("p2")
+        actions.last()("HTTP 500")
+        assertEquals(1, pages.size)
+        answers.last()("p2", ready)
+        assertTrue("the new project is not blocked", p.shownButtons().isNotEmpty())
+    }
+
+    /** Review of #20: the plan that the user saw goes with the removal, not the one that came while the dialog was open. */
+    fun testARemovalGoesWithTheVersionThatTheUserSaw() {
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", ready)
+        whileAsked = {
+            p.load()
+            answers.last()("p1", next(22))
+        }
+        p.askRemove(pay)
+        var body = ""
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { x ->
+            body = x.requestBody.readBytes().toString(Charsets.UTF_8)
+            x.sendResponseHeaders(200, 2)
+            x.responseBody.use { it.write("{}".toByteArray()) }
+        }
+        server.start()
+        try {
+            calls.last()(CollectiveApi("http://127.0.0.1:${server.address.port}", "t"), "p1")
+        } finally {
+            server.stop(0)
+        }
+        assertTrue(body, "\"version\":21" in body && "\"op\":\"remove\"" in body)
+    }
+
+    fun testNothingIsSentWhenTheProjectChangedWhileADialogWasOpen() {
+        val p = pane()
+        val actionsOf = listOf<() -> Unit>({ p.askRemove(pay) }, { p.createTask(pay) }, { p.collect("full", "") })
+        for (action in actionsOf) {
+            whileAsked = {}
+            p.bind("p1")
+            answers.last()("p1", ready)
+            whileAsked = { p.bind("p2") }
+            action()
+            assertEquals(0, actions.size)
+        }
     }
 
     /** A picture for a human: `KOLEKTYV_SHOT=<file.png>`. */

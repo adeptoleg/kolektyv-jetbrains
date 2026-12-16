@@ -35,11 +35,59 @@ interface RoadmapHost {
     fun openStep(task: TaskRef, stepId: String)
 }
 
+/** The questions of the tab to the user; every one is modal except [page]. EDT. */
+interface RoadmapDialogs {
+    fun form(was: RoadmapItem?, form: RoadmapForm, parents: List<Pair<Int, RoadmapItem>>): RoadmapForm?
+
+    /** Why the item is removed; null — cancelled. */
+    fun reason(text: String): String?
+
+    fun confirm(text: String, title: String): Boolean
+
+    fun error(text: String)
+
+    fun page(page: Page)
+}
+
+private class IdeRoadmapDialogs(private val project: Project) : RoadmapDialogs {
+    override fun form(was: RoadmapItem?, form: RoadmapForm, parents: List<Pair<Int, RoadmapItem>>) = RoadmapDialog.ask(project, was, form, parents)
+
+    override fun reason(text: String): String? = Messages.showInputDialog(project, DialogText.plain(text), I18n.message("roadmap.remove"), null, "",
+        object : com.intellij.openapi.ui.InputValidator {
+            override fun checkInput(s: String?) = (s?.trim()?.length ?: 0) >= 3
+            override fun canClose(s: String?) = checkInput(s)
+        })?.trim()
+
+    override fun confirm(text: String, title: String) =
+        Messages.showOkCancelDialog(project, DialogText.plain(text), title, Messages.getOkButton(), Messages.getCancelButton(), null) == Messages.OK
+
+    override fun error(text: String) = Messages.showErrorDialog(project, DialogText.plain(text), I18n.message("product.name"))
+
+    override fun page(page: Page) = StructurePages.open(project, page)
+}
+
 /**
  * The tab «Development plan»: the plan of the bound project and the draft that waits for the user, with the collection
  * («Synchronize»), the changes of the user and tasks under an item. [onTitle] gets the number of drafts that wait.
  */
-class RoadmapPane(private val project: Project, private val panel: RoadmapHost, private val onTitle: (Int) -> Unit) : JPanel(BorderLayout()) {
+class RoadmapPane(
+    project: Project,
+    private val panel: RoadmapHost,
+    private val dialogs: RoadmapDialogs = IdeRoadmapDialogs(project),
+    private val onTitle: (Int) -> Unit,
+) : JPanel(BorderLayout()) {
+    /** The plan that the user looked at before a dialog: a change goes only to it. */
+    private class Seen(val turn: Int, val projectId: String, val version: Int)
+
+    /** What the user typed about [was] (null — a new item). */
+    private class Typed(val was: RoadmapItem?, val form: RoadmapForm)
+
+    /** Grows with each [bind]: an answer or a dialog of an earlier binding does nothing here. */
+    private var turn = 0
+    /** A refused change: the form comes back with the next answer about the plan, whichever request brings it. */
+    private var refused: Typed? = null
+    /** The action is done and the plan is being read again: the next answer ends [busy]. */
+    private var settling = false
     private var projectId: String? = null
     private var state = RoadmapState()
     private var picked: RoadmapTarget? = null
@@ -60,7 +108,7 @@ class RoadmapPane(private val project: Project, private val panel: RoadmapHost, 
     private val remove = JButton(I18n.message("roadmap.remove")).apply { addActionListener { selected()?.let(::askRemove) } }
     internal val tree = SideTree<RoadmapTarget>("", doubleClick = true, onSelect = { picked = it; buttons() }) {
         when (it) {
-            is RoadmapTarget.Item -> StructurePages.open(project, RoadmapRules.page(it.item))
+            is RoadmapTarget.Item -> dialogs.page(RoadmapRules.page(it.item))
             is RoadmapTarget.Work -> if (it.task.step == null) panel.openTask(it.task) else panel.openStep(it.task, it.task.step)
         }
     }
@@ -87,25 +135,36 @@ class RoadmapPane(private val project: Project, private val panel: RoadmapHost, 
     /** EDT: the Collective project of this window; null — none, or no connection. */
     fun bind(id: String?) {
         if (id == projectId) return
+        val lost = refused
+        refused = null
+        settling = false
         projectId = id
+        turn++
         state = RoadmapState()
         busy = false
         asked++
         render()
         load()
+        lost?.let(::rescue)
     }
 
     /** The selected item of the approved plan: a draft is only read. */
     private fun selected(): RoadmapItem? = (picked as? RoadmapTarget.Item)?.takeIf { !it.draft }?.item
 
-    private fun load(then: () -> Unit = {}) {
+    internal fun load() {
         val id = projectId ?: return
-        val turn = ++asked
+        val request = ++asked
         panel.loadRoadmap { of, answer ->
-            if (of == id && projectId == id && turn == asked) {
-                state = answer.after(state)
-                render()
-                then()
+            if (of != id || projectId != id || request != asked) return@loadRoadmap
+            state = answer.after(state)
+            if (settling) {
+                settling = false
+                busy = false
+            }
+            render()
+            refused?.let {
+                refused = null
+                restore(it)
             }
         }
     }
@@ -144,7 +203,7 @@ class RoadmapPane(private val project: Project, private val panel: RoadmapHost, 
         RoadmapRules.modes(m).forEach { mode ->
             val text = when (mode) {
                 "partial" -> I18n.message("roadmap.sync_new", (m.active?.collectedAt ?: "").take(10))
-                "older" -> I18n.message("roadmap.sync_older", m.unread)
+                "older" -> I18n.message("roadmap.sync_older") + if (m.unread > 0) " (${m.unread})" else ""
                 else -> I18n.message("roadmap.sync_full")
             }
             menu.add(JBMenuItem(text).apply { addActionListener { collect(mode, text) } })
@@ -152,64 +211,83 @@ class RoadmapPane(private val project: Project, private val panel: RoadmapHost, 
         menu.show(sync, 0, sync.height)
     }
 
-    private fun collect(mode: String, title: String) {
-        if (ask(I18n.message("roadmap.sync_confirm"), title)) act({ api, id -> api.collectRoadmap(id, mode) })
+    private fun seen(): Seen? = projectId?.let { Seen(turn, it, state.map?.active?.version ?: 0) }
+
+    internal fun collect(mode: String, title: String) {
+        val from = seen() ?: return
+        if (dialogs.confirm(I18n.message("roadmap.sync_confirm"), title)) act(from, { api, id -> api.collectRoadmap(id, mode) })
     }
 
     private fun decide(decision: String) {
+        val from = seen() ?: return
         val d = state.map?.draft ?: return
         val text = I18n.message(if (decision == "promote") "roadmap.confirm_approve" else "roadmap.confirm_reject", d.version)
-        if (ask(text, I18n.message("roadmap.draft", d.version))) act({ api, id -> api.decideRoadmap(id, d.id, decision) })
+        if (dialogs.confirm(text, I18n.message("roadmap.draft", d.version))) act(from, { api, id -> api.decideRoadmap(id, d.id, decision) })
     }
 
-    private fun createTask(i: RoadmapItem) {
-        if (!ask(I18n.message("roadmap.confirm_task", i.title), I18n.message("task.new"))) return
+    internal fun createTask(i: RoadmapItem) {
+        val from = seen() ?: return
+        if (!dialogs.confirm(I18n.message("roadmap.confirm_task", i.title), I18n.message("task.new"))) return
         var made: TaskRef? = null
-        act({ api, id -> made = api.createRoadmapTask(id, i.key) }) { failure -> if (failure == null) made?.let(panel::openTask) }
+        act(from, { api, id -> made = api.createRoadmapTask(id, i.key) }) { made?.let(panel::openTask) }
     }
 
-    private fun askRemove(i: RoadmapItem) {
-        val why = Messages.showInputDialog(project, DialogText.plain(I18n.message("roadmap.remove_reason", i.title)), I18n.message("roadmap.remove"), null, "",
-            object : com.intellij.openapi.ui.InputValidator {
-                override fun checkInput(s: String?) = (s?.trim()?.length ?: 0) >= 3
-                override fun canClose(s: String?) = checkInput(s)
-            }) ?: return
-        send(mapOf("op" to "remove", "key" to i.key, "note" to why.trim()))
+    internal fun askRemove(i: RoadmapItem) {
+        val from = seen() ?: return
+        val why = dialogs.reason(I18n.message("roadmap.remove_reason", i.title)) ?: return
+        change(from, mapOf("op" to "remove", "key" to i.key, "note" to why))
     }
 
     internal fun send(change: Map<String, Any>) {
-        val version = state.map?.active?.version ?: 0
-        act({ api, id -> api.editRoadmap(id, version, listOf(change)) })
+        change(seen() ?: return, change)
     }
 
-    /** A refusal (somebody changed the plan meanwhile) gives the form back with what the user typed. */
-    private fun edit(was: RoadmapItem?, form: RoadmapForm) {
-        val id = projectId
-        val version = state.map?.active
-        val typed = RoadmapDialog.ask(project, was, form, RoadmapRules.parents(version, was?.key)) ?: return
-        val change = RoadmapRules.change(was, typed) ?: return
-        if (id != projectId) return
-        act({ api, p -> api.editRoadmap(p, version?.version ?: 0, listOf(change)) }) { failure ->
-            if (failure == null) return@act
-            val now = was?.let { state.map?.active?.item(it.key) }
-            if (was == null) edit(null, typed) else if (now != null) edit(now, RoadmapRules.rebase(was, typed, now))
+    private fun change(from: Seen, change: Map<String, Any>, typed: Typed? = null) =
+        act(from, { api, id -> api.editRoadmap(id, from.version, listOf(change)) }, typed)
+
+    internal fun edit(was: RoadmapItem?, form: RoadmapForm) {
+        val from = seen() ?: return
+        val typed = dialogs.form(was, form, RoadmapRules.parents(state.map?.active, was?.key)) ?: return
+        change(from, RoadmapRules.change(was, typed) ?: return, Typed(was, typed))
+    }
+
+    /** The form again, with what the user typed over the plan as it is now. */
+    private fun restore(t: Typed) {
+        val now = t.was?.let { state.map?.active?.item(it.key) }
+        when {
+            t.was == null -> edit(null, t.form)
+            now != null -> edit(now, RoadmapRules.rebase(t.was, t.form, now))
+            else -> rescue(t)
         }
     }
 
-    private fun ask(text: String, title: String): Boolean = Messages.showOkCancelDialog(project, DialogText.plain(text), title, Messages.getOkButton(), Messages.getCancelButton(), null) == Messages.OK
+    /** The item or the project of the form is gone: the text opens as a page to copy from. */
+    private fun rescue(t: Typed) {
+        dialogs.page(RoadmapRules.typed(t.form))
+        dialogs.error(I18n.message("roadmap.not_saved"))
+    }
 
-    /** Sends one action, says its failure, reads the plan again and then calls [then] with the failure (null — done). */
-    private fun act(call: (CollectiveApi, String) -> Unit, then: (String?) -> Unit = {}) {
-        val id = projectId ?: return
-        if (busy) return
+    /**
+     * Sends one action for the plan [from] that the user saw, says its failure and reads the plan again. [typed] is never
+     * lost: after a failure the form comes back ([restore]), or the text opens as a page ([rescue]).
+     */
+    private fun act(from: Seen, call: (CollectiveApi, String) -> Unit, typed: Typed? = null, done: () -> Unit = {}) {
+        if (from.turn != turn || busy) {
+            typed?.let(::rescue)
+            return
+        }
         busy = true
         buttons()
-        panel.changeRoadmap(id, call) { failure ->
-            if (projectId != id) return@changeRoadmap
-            busy = false
-            buttons()
-            if (failure != null) Messages.showErrorDialog(project, DialogText.plain(failure), I18n.message("product.name"))
-            load { then(failure) }
+        panel.changeRoadmap(from.projectId, call) { failure ->
+            // the dialog is modal, but the window lives on: the project may change while it is open
+            if (failure != null && (from.turn == turn || typed != null)) dialogs.error(failure)
+            if (from.turn != turn) {
+                if (failure != null) typed?.let(::rescue)
+                return@changeRoadmap
+            }
+            if (failure == null) done() else refused = typed
+            settling = true
+            load()
         }
     }
 

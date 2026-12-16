@@ -49,8 +49,10 @@ data class Roadmap(
     val collect: String,
     val round: Int,
     val error: String?,
+    /** Sessions that no collection has read yet. */
     val unread: Int,
-    val more: Boolean,
+    /** The server accepts the mode `older` (kolektyv#146); an older server does not say it: then only [unread] counts. */
+    val hasOlder: Boolean,
 ) {
     val collecting: Boolean get() = collect == "collecting"
 }
@@ -61,7 +63,8 @@ object RoadmapJson {
         val c = d.objOrNull("collect") ?: JsonObject()
         return Roadmap(
             d.objOrNull("active")?.let(::version), d.objOrNull("draft")?.let(::version), c.str("state").ifEmpty { "none" }, c.intOrNull("round") ?: 1,
-            c.strOrNull("error")?.takeIf { it.isNotBlank() }, d.intOrNull("unread_sessions") ?: 0, d.boolOrNull("more") ?: false,
+            c.strOrNull("error")?.takeIf { it.isNotBlank() }, d.intOrNull("unread_sessions") ?: 0,
+            d.boolOrNull("has_older") ?: ((d.intOrNull("unread_sessions") ?: 0) > 0),
         )
     }
 
@@ -182,6 +185,11 @@ object RoadmapRules {
         return RoadmapForm(pick { it.title }, pick { it.summary }, pick { it.details }, pick { it.status }, pick { it.parent }, f.note)
     }
 
+    /** What the user typed, as a page to copy from: the form has no place to come back to. */
+    fun typed(f: RoadmapForm): Page = Page(f.title.ifBlank { I18n.message("tab.roadmap") }, listOf(
+        "task.title" to f.title, "roadmap.summary" to f.summary, "roadmap.details" to f.details, "roadmap.note" to f.note,
+    ).filter { it.second.isNotBlank() }.joinToString("\n") { (key, text) -> "## ${I18n.message(key)}\n\n" + MarkdownText.fenced(text) })
+
     /** A task is made under an item that has no parts and is not finished. */
     fun canHaveTask(i: RoadmapItem): Boolean = i.items.isEmpty() && (i.status == "planned" || i.status == "active")
 
@@ -190,7 +198,7 @@ object RoadmapRules {
         m == null || m.collecting -> emptyList()
         else -> listOfNotNull(
             "partial".takeIf { m.active != null && m.draft == null },
-            "older".takeIf { (m.active != null || m.draft != null) && (m.unread > 0 || m.more) },
+            "older".takeIf { (m.active != null || m.draft != null) && m.hasOlder },
             "full".takeIf { m.draft == null },
         )
     }
