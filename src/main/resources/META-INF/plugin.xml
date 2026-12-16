@@ -25,6 +25,10 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>«Planning» is one tab: what waits for you, the development plan of the project with the tasks of each item, and the
+      other tasks. Synchronize, change and approve the plan there.</li>
+  <li>A folder that is no Kolektyv project: the tabs say so and offer the choice. The live folder of a project that
+      Kolektyv works on in a clone is recognized by itself.</li>
   <li>«Planning» shows running and finished tasks as a tree down to the steps, with the details of each step; start, pause
       and resume a task from there.</li>
   <li>Fixed: the tabs «Knowledge» and «Planning» could stay empty for up to a minute after the tool window opened.</li>
