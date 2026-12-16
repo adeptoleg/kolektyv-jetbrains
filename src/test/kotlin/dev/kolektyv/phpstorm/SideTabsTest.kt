@@ -1,6 +1,8 @@
 package dev.kolektyv.phpstorm
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -77,6 +79,40 @@ class SideTabsTest {
         assertEquals("Оплата · Shop", SideRules.planning(PlanningState.Known(p), everywhere = true)[0].children[0].hint)
         assertEquals(1, SideRules.planning(PlanningState.OldServer, false).size)
         assertTrue(SideRules.planning(PlanningState.Known(Planning(emptyList(), emptyList())), false).isEmpty())
+    }
+
+    @Test
+    fun planningShowsTheWorkAsATreeDownToTheSteps() {
+        val p = PlanningJson.parse(
+            """{"data":{"waiting":[],"tasks":[],"work_truncated":true,
+            "active":[{"id":"t1","title":"Оплата","status":"paused","project":"Shop","steps":[{"id":"n1","title":"Кошик","status":"split","attempts":3,
+              "steps":[{"id":"n2","title":"Сума","status":"done","attempts":1,"steps":[]}]}],"iterations":[{"id":"t2","title":"Зауваження","status":"draft","steps":[],"iterations":[]}]}],
+            "done":[{"id":"t3","title":"Звіт","status":"done","steps":[],"iterations":[]}]}}""",
+        )
+        val tree = SideRules.planning(PlanningState.Known(p), everywhere = false)
+        assertEquals(listOf("У роботі, на паузі, з помилкою", "Завершено", "Старіші задачі — на вебсторінці Колективу"), tree.map { it.text })
+        val task = tree[0].children[0]
+        assertEquals(listOf("Кошик", "Зауваження"), task.children.map { it.text })
+        assertEquals("split · 3", task.children[0].hint)
+        assertEquals("a step knows its task and the state of the task", TaskRef("t1", "Оплата", "paused", "n2"), task.children[0].children[0].open)
+        assertEquals(TaskRef("t2", "Зауваження", "draft"), task.children[1].open)
+    }
+
+    @Test
+    fun theTreeStartsPausesAndResumesButDoesNotApprove() {
+        assertEquals(listOf("plan", "pause", "pause", "resume", null, null, null),
+            listOf("draft", "planning", "running", "paused", "plan_review", "done", null).map { Decisions.fromTree(it) })
+    }
+
+    @Test
+    fun aStepPageShowsTheModelTextsInFences() {
+        val json = """{"data":{"id":"t1","nodes":[{"id":"n1","title":"Кошик","status":"done","attempts":2,"goal":"Порахувати ``` суму","definition_of_done":null,"verify_command":"make test"}]}}"""
+        val s = StepPage.parse(json, "n1", listOf(FeedEvent(5, "verify", "worker", "x", "перевірка пройшла", "2026-12-16T10:11:12Z")))!!
+        val text = StepPage.page(s).text
+        assertTrue(text, "````text\nПорахувати ``` суму\n````" in text)
+        assertTrue(text, "## Перевірка\n\n```text\nmake test" in text && "2026-12-16 10:11  worker  перевірка пройшла" in text)
+        assertFalse("an empty field has no section", "Готово, коли" in text)
+        assertNull(StepPage.parse(json, "n9", emptyList()))
     }
 
     /** Review of #16: the task list works, `/planning` answers 500 → 200 with a question → 500 → 200 without questions. */

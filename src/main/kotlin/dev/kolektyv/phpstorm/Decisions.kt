@@ -22,6 +22,9 @@ object Decisions {
         else -> emptyList()
     }
 
+    /** What a line of the tab «Planning» offers. A plan is approved in the room of the task, where the user reads it. */
+    fun fromTree(status: String?): String? = forTask(status ?: "").firstOrNull { it == PLAN || it == PAUSE || it == RESUME }
+
     /** Node decisions: accept / retry / cancel only for a `blocked` node. */
     fun forNode(status: String): List<String> =
         if (status == NODE_BLOCKED) listOf(ACCEPT, RETRY, CANCEL) else emptyList()
