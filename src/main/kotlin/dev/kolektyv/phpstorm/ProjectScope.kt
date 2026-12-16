@@ -57,18 +57,20 @@ object ProjectMatch {
     ): KolektyvProject? {
         val dir = path(base)?.let(real) ?: return null
         val candidates = listOfNotNull(dir, inMainRepository(dir, gitFile)?.let(real))
-        return candidates.firstNotNullOfOrNull { c -> deepest(c, projects, real) }
+        // several projects for one folder: the user chooses, a wider folder does not answer for them
+        return candidates.map { deepest(it, projects, real) }.firstOrNull { it.isNotEmpty() }?.singleOrNull()
     }
 
-    private fun deepest(dir: Path, projects: List<KolektyvProject>, real: (Path) -> Path): KolektyvProject? {
+    /** The projects of the deepest folder that holds [dir]: one, none, or several that share a live folder. */
+    private fun deepest(dir: Path, projects: List<KolektyvProject>, real: (Path) -> Path): List<KolektyvProject> {
         fun holding(folder: (KolektyvProject) -> String?) = projects
             .mapNotNull { p -> folder(p)?.let(::path)?.let(real)?.let { p to it } }
             .filter { (_, root) -> dir.startsWith(root) }
         val own = holding { it.repoPath }.maxByOrNull { (_, root) -> root.nameCount }
         val live = holding { it.syncFrom }
-        val depth = live.maxOfOrNull { (_, root) -> root.nameCount } ?: return own?.first
-        if (own != null && own.second.nameCount >= depth) return own.first
-        return live.filter { (_, root) -> root.nameCount == depth }.singleOrNull()?.first ?: own?.first
+        val depth = live.maxOfOrNull { (_, root) -> root.nameCount } ?: return listOfNotNull(own?.first)
+        if (own != null && own.second.nameCount >= depth) return listOf(own.first)
+        return live.filter { (_, root) -> root.nameCount == depth }.map { it.first }
     }
 
     /**

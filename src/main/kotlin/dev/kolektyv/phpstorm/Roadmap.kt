@@ -130,7 +130,8 @@ object RoadmapRules {
 
     /**
      * The whole tab: what waits for the user, the plan with the tasks of its items, then the tasks that belong to no item
-     * — a task stands once. Without a plan the tasks stand at the top level.
+     * — a task stands once, with its state from the newest list of tasks: the plan is read less often and can be old.
+     * Without a plan the tasks stand at the top level.
      */
     fun planning(s: RoadmapState, p: PlanningState, everyProject: Boolean = false): List<SideNode<RoadmapTarget>> {
         fun ids(t: PlanningTask): List<String> = listOf(t.id) + t.iterations.flatMap(::ids)
@@ -143,8 +144,22 @@ object RoadmapRules {
             s.map != null && !hasPlan && !s.map.collecting -> "roadmap.none"
             else -> null
         }
-        return first.map(::wrap) + tree(s) + listOfNotNull(none?.let { SideNode(I18n.message(it), key = "none") }) +
+        return first.map(::wrap) + tree(withTasks(s, p)) + listOfNotNull(none?.let { SideNode(I18n.message(it), key = "none") }) +
             if (hasPlan && rest.isNotEmpty()) listOf(SideNode(I18n.message("planning.other"), kind = SideNode.Kind.GROUP, key = "other", children = rest)) else rest
+    }
+
+    /** The plan with the tasks as [p] knows them now; after a failure of [p] they stay as they are. */
+    private fun withTasks(s: RoadmapState, p: PlanningState): RoadmapState {
+        val now = (p as? PlanningState.Known)?.planning ?: return s
+        fun all(t: PlanningTask): List<PlanningTask> = listOf(t) + t.iterations.flatMap(::all)
+        val fresh = (now.tasks + now.active + now.done).flatMap(::all).associateBy { it.id }
+        // a list without steps or iterations does not say that there are none
+        fun task(t: PlanningTask): PlanningTask = (fresh[t.id] ?: t).let { n ->
+            n.copy(steps = n.steps.ifEmpty { t.steps }, iterations = n.iterations.ifEmpty { t.iterations.map(::task) })
+        }
+        fun item(i: RoadmapItem): RoadmapItem = i.copy(tasks = i.tasks.map(::task), items = i.items.map(::item))
+        fun version(v: RoadmapVersion?) = v?.copy(items = v.items.map(::item))
+        return s.copy(map = s.map?.let { it.copy(active = version(it.active), draft = version(it.draft)) })
     }
 
     private fun node(i: RoadmapItem, draft: Boolean): SideNode<RoadmapTarget> {

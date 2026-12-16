@@ -72,6 +72,8 @@ class TaskTabsTest {
         assertEquals("the folder where the Collective works wins", "own", ProjectMatch.match("/w/collective", listOf(clone, p("own", "/w/collective")), same, noGit)?.slug)
         assertEquals("the deeper folder wins", "kolektyv", ProjectMatch.match("/w/collective", listOf(p("all", "/w"), clone), same, noGit)?.slug)
         assertNull("two clones of one folder: the user chooses", ProjectMatch.match("/w/collective", listOf(clone, clone.copy(slug = "copy")), same, noGit))
+        assertNull("and a wider project does not answer for them",
+            ProjectMatch.match("/w/collective/app", listOf(p("all", "/w"), clone, clone.copy(slug = "copy")), same, noGit))
         val json = """{"data":[{"id":"1","slug":"a","name":"A","repo_path":"/w/a","sync_from":"/w/live"},{"id":"2","slug":"b","name":"B","repo_path":"/w/b","sync_from":null}]}"""
         assertEquals(listOf("/w/live", null), ProjectJson.parse(json).map { it.syncFrom })
     }

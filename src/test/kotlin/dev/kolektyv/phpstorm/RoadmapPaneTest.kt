@@ -108,6 +108,29 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertFalse("Відкрити у вкладці" in p.shownButtons())
     }
 
+    /** The plan could not be read again, but the list of tasks is new: one line, with the action that fits now. */
+    fun testATaskOfAnOldPlanShowsItsStateOfNow() {
+        val p = pane()
+        fun side(status: String) = SideState(emptyList(), null, bound = true, projectId = "p1",
+            planning = PlanningState.Known(Planning(emptyList(), emptyList(), listOf(PlanningTask("t1", "Кошик", status, null)))))
+        p.update(side("running"))
+        val old = plan.copy(items = listOf(RoadmapItem("pay", null, "Оплата", "active", tasks = listOf(
+            PlanningTask("t1", "Кошик", "running", null, listOf(PlanningStep("n1", "Сума", "done", 1, emptyList())))))))
+        answers.last()("p1", RoadmapState(ready.map!!.copy(active = old)))
+        p.pick("Кошик")
+        assertTrue("Призупинити" in p.shownButtons())
+
+        p.update(side("paused"))
+        p.load()
+        answers.last()("p1", RoadmapState(null, "HTTP 500"))
+        assertTrue("Продовжити" in p.shownButtons())
+        assertFalse("Призупинити" in p.shownButtons())
+        for (row in generateSequence(0) { it + 1 }.takeWhile { it < p.tree.tree.rowCount }) p.tree.tree.expandRow(row)
+        val lines = (0 until p.tree.tree.rowCount).map { p.tree.tree.getPathForRow(it).lastPathComponent.toString() }
+        assertEquals("one line", 1, lines.count { it.startsWith("SideNode(text=Кошик,") })
+        assertEquals("its steps stay", 1, lines.count { it.startsWith("SideNode(text=Сума,") })
+    }
+
     /** 2026-12-16: the folder was no Collective project, and the tab was empty without a word. */
     fun testWithoutAProjectTheTabSaysWhyAndOffersTheChoice() {
         val p = pane()
