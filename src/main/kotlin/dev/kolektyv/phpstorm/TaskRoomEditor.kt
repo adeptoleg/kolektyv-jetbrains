@@ -365,7 +365,7 @@ class TaskRoomEditor(private val project: Project, private val file: TaskVirtual
         val text = if (node == null) {
             I18n.message("confirm.task", Decisions.label(decision), decision, c.title)
         } else I18n.message("confirm.node", Decisions.label(decision), decision, node.title)
-        if (Messages.showYesNoDialog(project, text, I18n.message("product.name"), Messages.getQuestionIcon()) != Messages.YES) return
+        if (Messages.showYesNoDialog(project, DialogText.plain(text), I18n.message("product.name"), Messages.getQuestionIcon()) != Messages.YES) return
         decisionsInFlight += key
         renderCard()
         run(I18n.message("done.decision"), onFinish = {

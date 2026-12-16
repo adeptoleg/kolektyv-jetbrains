@@ -43,9 +43,7 @@ object PlanningJson {
         )
     }
 
-    private fun JsonObject.objects(key: String): List<JsonObject> = arr(key).filter { it.isJsonObject }.map { it.asJsonObject }
-
-    private fun task(o: JsonObject): PlanningTask = PlanningTask(
+    internal fun task(o: JsonObject): PlanningTask = PlanningTask(
         o.str("id"), o.str("title"), o.str("status"), o.strOrNull("project"), o.objects("steps").map(::step), o.objects("iterations").map(::task),
     )
 

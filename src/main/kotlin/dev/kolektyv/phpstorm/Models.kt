@@ -191,3 +191,5 @@ internal fun JsonObject.boolOrNull(key: String): Boolean? =
 internal fun JsonObject.objOrNull(key: String): JsonObject? = value(key)?.takeIf { it.isJsonObject }?.asJsonObject
 
 internal fun JsonObject.arr(key: String): JsonArray = value(key)?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
+
+internal fun JsonObject.objects(key: String): List<JsonObject> = arr(key).filter { it.isJsonObject }.map { it.asJsonObject }

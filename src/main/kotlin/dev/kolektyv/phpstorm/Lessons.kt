@@ -158,7 +158,7 @@ class LessonBanner : EditorNotificationProvider {
             }
             app.invokeLater({
                 if (failure != null) {
-                    com.intellij.openapi.ui.Messages.showErrorDialog(project, failure, I18n.message("product.name"))
+                    com.intellij.openapi.ui.Messages.showErrorDialog(project, DialogText.plain(failure), I18n.message("product.name"))
                 } else {
                     val status = if (decision == "promote") "active" else "rejected"
                     file.putUserData(LessonFiles.REF, ref.copy(lesson = ref.lesson.copy(status = status)))
@@ -193,6 +193,14 @@ class LessonState {
     companion object {
         fun getInstance(project: Project): LessonState = project.getService(LessonState::class.java)
     }
+}
+
+/**
+ * Pure: a message of an IDE dialog. The dialog may read it as HTML, and the names in it come from a model or a server:
+ * without «<» and «>» there is no tag (an entity only shows its character), and hidden characters are made visible.
+ */
+object DialogText {
+    fun plain(text: String): String = MarkdownText.visible(text).replace('<', '‹').replace('>', '›')
 }
 
 /** Model text in a Markdown file shown as written (no hidden HTML, no spoofed formatting). */

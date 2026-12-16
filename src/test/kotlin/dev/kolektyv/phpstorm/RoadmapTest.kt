@@ -1,0 +1,129 @@
+package dev.kolektyv.phpstorm
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** The tab «Development plan»: what it lists, what it sends and which actions it offers. */
+class RoadmapTest {
+    @Before
+    fun language() {
+        I18n.override = "uk"
+    }
+
+    @After
+    fun reset() {
+        I18n.override = null
+    }
+
+    private val map = RoadmapJson.parse(
+        """{"data":{"collect":{"state":"submitted","mode":"older","round":4,"error":null},"unread_sessions":3,"more":false,"has_older":true,
+        "active":{"id":7,"version":21,"collected_at":"2026-12-16T16:00:00+00:00","summary":"с","removed":[],"items":[
+          {"key":"shop","parent":null,"title":"Продаж","status":"active","done":1,"total":2,"items":[
+            {"key":"pay","parent":"shop","title":"Оплата","summary":"Картка","details":"Stripe ``` і Mollie","status":"active","suggest":"done","prs":[3],
+             "history":[{"date":"2026-12-01","text":"Вирішили"}],"sources":[{"kind":"doc","ref":"docs/a.md"}],"items":[],
+             "tasks":[{"id":"t1","title":"Кошик","status":"done","steps":[{"id":"n1","title":"Сума","status":"done","attempts":1,"steps":[]}],"iterations":[]}]}],"tasks":[]}]},
+        "draft":{"id":8,"version":22,"removed":[{"key":"old","title":"Старе","reason":"зайве"}],"items":[{"key":"new","parent":null,"title":"Нове","status":"planned","change":"added","items":[],"tasks":[]}]}}}""",
+    )
+    private val pay = map.active!!.item("pay")!!
+
+    private fun <T> lines(nodes: List<SideNode<T>>, indent: String = ""): List<String> =
+        nodes.flatMap { listOf(indent + it.text + (it.hint?.let { h -> " [$h]" } ?: "")) + lines(it.children, "$indent  ") }
+
+    @Test
+    fun theDraftComesFirstThenThePlanWithItsTasks() {
+        assertEquals(
+            listOf(
+                "Чернетка v22, чекає вашого рішення", "  Прибрано в чернетці [1]", "    Старе [зайве]", "  Нове [заплановано · новий]",
+                "План v21", "  Продаж [в роботі · 1/2]", "    Оплата [в роботі]", "      Кошик [done]", "        Сума [done]",
+            ),
+            lines(RoadmapRules.tree(RoadmapState(map))),
+        )
+        val task = RoadmapRules.tree(RoadmapState(map))[1].children[0].children[0].children[0]
+        assertEquals(RoadmapTarget.Work(TaskRef("t1", "Кошик", "done")), task.open)
+        assertEquals("done", pay.suggest)
+        val odd = RoadmapJson.parse("""{"data":{"active":{"id":1,"version":1,"items":[{"key":"a","title":"A","status":"active","suggest":"<html>"}]}}}""")
+        assertNull("an unknown status never becomes a button", odd.active!!.items[0].suggest)
+        assertEquals(listOf("7", "8"), listOf(map.active!!.id, map.draft!!.id))
+    }
+
+    @Test
+    fun aFailureKeepsTheLastPlanAndIsSaid() {
+        val s = RoadmapState(error = "HTTP 500").after(RoadmapState(map))
+        assertEquals("Помилка: HTTP 500", RoadmapRules.tree(s)[0].text)
+        assertEquals(map, s.map)
+        assertEquals(null, RoadmapState(map).after(s).error)
+        assertEquals("Останній збір плану не вдався: межа", RoadmapRules.tree(RoadmapState(map.copy(collect = "failed", error = "межа")))[0].text)
+    }
+
+    @Test
+    fun thePageOfAnItemShowsTheModelTextsInFences() {
+        val text = RoadmapRules.page(pay).text
+        assertTrue(text, "## Зміст плану\n\n````text\nStripe ``` і Mollie\n````" in text)
+        assertTrue(text, "2026-12-01  Вирішили" in text && "doc: docs/a.md\nPR #3" in text)
+    }
+
+    /** Security review of #20: a title of a model in a confirmation must not become HTML of the dialog. */
+    @Test
+    fun aDialogMessageHasNoTags() {
+        val text = DialogText.plain("<html><a href='http://x'>Так</a>\u202E &lt;b&gt;\nдалі")
+        assertTrue(text, '<' !in text && '>' !in text && "⟦U+202E⟧" in text && "\nдалі" in text)
+        assertEquals("Створити «Оплата»?", DialogText.plain("Створити «Оплата»?"))
+    }
+
+    @Test
+    fun onlyTheChangedFieldsAreSent() {
+        val form = RoadmapForm.of(pay)
+        assertNull("nothing changed", RoadmapRules.change(pay, form))
+        assertEquals(mapOf("op" to "update", "key" to "pay", "title" to "Оплати"), RoadmapRules.change(pay, form.copy(title = " Оплати ")))
+        assertEquals("the top level is an empty parent", mapOf("op" to "update", "key" to "pay", "parent" to "", "note" to "так"),
+            RoadmapRules.change(pay, form.copy(parent = null, note = "так")))
+        assertEquals(mapOf("op" to "add", "title" to "Нове", "summary" to "", "details" to "", "status" to "planned", "parent" to "shop"),
+            RoadmapRules.change(null, RoadmapForm("Нове", parent = "shop")))
+    }
+
+    @Test
+    fun aRefusedChangeKeepsWhatTheUserTypedAndTakesTheRestFromTheNewPlan() {
+        val typed = RoadmapForm.of(pay).copy(title = "Моя назва", note = "чому")
+        val now = pay.copy(title = "Чужа назва", status = "done", details = "Нове")
+        val form = RoadmapRules.rebase(pay, typed, now)
+        assertEquals(RoadmapForm("Моя назва", "Картка", "Нове", "done", "shop", "чому"), form)
+        assertEquals(mapOf("op" to "update", "key" to "pay", "title" to "Моя назва", "note" to "чому"), RoadmapRules.change(now, form))
+    }
+
+    @Test
+    fun anItemNeverGoesIntoItselfNorTooDeep() {
+        fun nested(vararg keys: String): RoadmapItem = RoadmapItem(keys[0], null, keys[0], "planned",
+            items = if (keys.size == 1) emptyList() else listOf(nested(*keys.drop(1).toTypedArray())))
+        val v = RoadmapVersion("1", 1, null, "", emptyList(), listOf(nested("a", "b", "c", "d"), nested("x", "y")))
+        fun keys(key: String?) = RoadmapRules.parents(v, key).map { it.second.key }
+        assertEquals("a fifth level does not exist", listOf("a", "b", "c", "x", "y"), keys(null))
+        assertEquals("x holds y: together two levels", listOf("a", "b"), keys("x"))
+        assertEquals("c holds d, so it fits only under the first two levels", listOf("a", "b", "x", "y"), keys("c"))
+        assertEquals(emptyList<String>(), RoadmapRules.parents(null, null))
+    }
+
+    /** kolektyv#146: `more` can mean new sessions only, and the server refuses `older` then. */
+    @Test
+    fun olderIsOfferedOnlyWhenTheServerSaysSo() {
+        fun modes(fields: String) = RoadmapRules.modes(RoadmapJson.parse("""{"data":{"active":{"id":1,"version":1,"items":[]},$fields}}"""))
+        assertEquals(listOf("partial", "full"), modes(""""more":true,"unread_sessions":0,"has_older":false"""))
+        assertEquals("only documents are left", listOf("partial", "older", "full"), modes(""""more":true,"unread_sessions":0,"has_older":true"""))
+        assertEquals("an older server does not say it", listOf("partial", "full"), modes(""""more":true,"unread_sessions":0"""))
+        assertEquals(listOf("partial", "older", "full"), modes(""""more":true,"unread_sessions":2"""))
+    }
+
+    @Test
+    fun theMenuOffersOnlyWhatTheServerAccepts() {
+        val ready = map.copy(draft = null)
+        assertEquals("a draft waits: only older sessions can be added", listOf("older"), RoadmapRules.modes(map))
+        assertEquals(listOf("partial", "older", "full"), RoadmapRules.modes(ready))
+        assertEquals(listOf("partial", "full"), RoadmapRules.modes(ready.copy(hasOlder = false)))
+        assertEquals(listOf("full"), RoadmapRules.modes(ready.copy(active = null)))
+        assertEquals(emptyList<String>(), RoadmapRules.modes(ready.copy(collect = "collecting")))
+        assertEquals(listOf(true, false, false), listOf(pay, pay.copy(status = "done"), map.active!!.item("shop")!!).map(RoadmapRules::canHaveTask))
+    }
+}

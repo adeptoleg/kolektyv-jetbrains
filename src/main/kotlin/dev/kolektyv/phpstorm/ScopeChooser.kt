@@ -38,7 +38,7 @@ object ScopeChooser {
             app.invokeLater({
                 @Suppress("UNCHECKED_CAST")
                 if (result is String) {
-                    Messages.showErrorDialog(project, result, I18n.message("product.name"))
+                    Messages.showErrorDialog(project, DialogText.plain(result), I18n.message("product.name"))
                 } else {
                     val (c, projects) = result as Pair<Connection, List<KolektyvProject>>
                     popup(project, anchor, c, projects)
@@ -112,7 +112,7 @@ object ScopeChooser {
     /** EDT: «bind this folder to the existing project» or «create a separate one» for [same] of the same name. */
     private fun askExisting(project: Project, c: Connection, name: String, base: String, same: KolektyvProject) {
         val answer = Messages.showYesNoCancelDialog(
-            project, I18n.message("scope.exists", same.name, same.repoPath), I18n.message("scope.add"),
+            project, DialogText.plain(I18n.message("scope.exists", same.name, same.repoPath)), I18n.message("scope.add"),
             I18n.message("scope.bind"), I18n.message("scope.create_separate"), Messages.getCancelButton(), null,
         )
         when (answer) {
@@ -137,7 +137,7 @@ object ScopeChooser {
             }
             app.invokeLater({
                 if (failure != null) {
-                    Messages.showErrorDialog(project, failure, I18n.message("product.name"))
+                    Messages.showErrorDialog(project, DialogText.plain(failure), I18n.message("product.name"))
                 } else {
                     apply(project, "", c)
                 }

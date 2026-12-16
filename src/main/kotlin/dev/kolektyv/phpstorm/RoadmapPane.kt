@@ -1,0 +1,349 @@
+package dev.kolektyv.phpstorm
+
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.ComboBox
+import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.ui.JBMenuItem
+import com.intellij.openapi.ui.JBPopupMenu
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.ValidationInfo
+import com.intellij.ui.AncestorListenerAdapter
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.JBTextArea
+import com.intellij.ui.components.JBTextField
+import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
+import com.intellij.util.ui.FormBuilder
+import com.intellij.util.ui.JBUI
+import java.awt.BorderLayout
+import javax.swing.JButton
+import javax.swing.JComponent
+import javax.swing.JPanel
+import javax.swing.Timer
+import javax.swing.event.AncestorEvent
+
+/** What the tab needs from the window ([CollectivePanel]): the plan of the bound project, one action with it, and its tasks. EDT. */
+interface RoadmapHost {
+    /** [done] gets the project id of the answer. */
+    fun loadRoadmap(done: (String, RoadmapState) -> Unit)
+
+    /** [done] always comes: the failure, or null. */
+    fun changeRoadmap(projectId: String, call: (CollectiveApi, String) -> Unit, done: (String?) -> Unit)
+
+    fun openTask(task: TaskRef)
+
+    fun openStep(task: TaskRef, stepId: String)
+}
+
+/** The questions of the tab to the user; every one is modal except [page]. EDT. */
+interface RoadmapDialogs {
+    fun form(was: RoadmapItem?, form: RoadmapForm, parents: List<Pair<Int, RoadmapItem>>): RoadmapForm?
+
+    /** Why the item is removed; null — cancelled. */
+    fun reason(text: String): String?
+
+    fun confirm(text: String, title: String): Boolean
+
+    fun error(text: String)
+
+    fun page(page: Page)
+}
+
+private class IdeRoadmapDialogs(private val project: Project) : RoadmapDialogs {
+    override fun form(was: RoadmapItem?, form: RoadmapForm, parents: List<Pair<Int, RoadmapItem>>) = RoadmapDialog.ask(project, was, form, parents)
+
+    override fun reason(text: String): String? = Messages.showInputDialog(project, DialogText.plain(text), I18n.message("roadmap.remove"), null, "",
+        object : com.intellij.openapi.ui.InputValidator {
+            override fun checkInput(s: String?) = (s?.trim()?.length ?: 0) >= 3
+            override fun canClose(s: String?) = checkInput(s)
+        })?.trim()
+
+    override fun confirm(text: String, title: String) =
+        Messages.showOkCancelDialog(project, DialogText.plain(text), title, Messages.getOkButton(), Messages.getCancelButton(), null) == Messages.OK
+
+    override fun error(text: String) = Messages.showErrorDialog(project, DialogText.plain(text), I18n.message("product.name"))
+
+    override fun page(page: Page) = StructurePages.open(project, page)
+}
+
+/**
+ * The tab «Development plan»: the plan of the bound project and the draft that waits for the user, with the collection
+ * («Synchronize»), the changes of the user and tasks under an item. [onTitle] gets the number of drafts that wait.
+ */
+class RoadmapPane(
+    project: Project,
+    private val panel: RoadmapHost,
+    private val dialogs: RoadmapDialogs = IdeRoadmapDialogs(project),
+    private val onTitle: (Int) -> Unit,
+) : JPanel(BorderLayout()) {
+    /** The plan that the user looked at before a dialog: a change goes only to it. */
+    private class Seen(val turn: Int, val projectId: String, val version: Int)
+
+    /** What the user typed about [was] (null — a new item). */
+    private class Typed(val was: RoadmapItem?, val form: RoadmapForm)
+
+    /** Grows with each [bind]: an answer or a dialog of an earlier binding does nothing here. */
+    private var turn = 0
+    /** A refused change: the form comes back with the next answer about the plan, whichever request brings it. */
+    private var refused: Typed? = null
+    /** The action is done and the plan is being read again: the next answer ends [busy]. */
+    private var settling = false
+    private var projectId: String? = null
+    private var state = RoadmapState()
+    private var picked: RoadmapTarget? = null
+    /** An action is on its way: no second one. */
+    private var busy = false
+    /** Only the newest request is shown. */
+    private var asked = 0
+    private var ticks = 0
+
+    private val note = JBLabel().apply { putClientProperty("html.disable", true); border = JBUI.Borders.empty(2, 6) }
+    private val sync = JButton(I18n.message("roadmap.sync")).apply { addActionListener { syncMenu() } }
+    private val approve = JButton(I18n.message("knowledge.promote")).apply { addActionListener { decide("promote") } }
+    private val reject = JButton(I18n.message("knowledge.reject")).apply { addActionListener { decide("reject") } }
+    private val add = JButton(I18n.message("roadmap.add")).apply { addActionListener { edit(null, RoadmapForm(parent = selected()?.key)) } }
+    private val change = JButton(I18n.message("roadmap.edit")).apply { addActionListener { selected()?.let { edit(it, RoadmapForm.of(it)) } } }
+    private val mark = JButton().apply { addActionListener { selected()?.let { i -> i.suggest?.let { send(mapOf("op" to "update", "key" to i.key, "status" to it)) } } } }
+    private val task = JButton(I18n.message("task.new")).apply { addActionListener { selected()?.let(::createTask) } }
+    private val remove = JButton(I18n.message("roadmap.remove")).apply { addActionListener { selected()?.let(::askRemove) } }
+    internal val tree = SideTree<RoadmapTarget>("", doubleClick = true, onSelect = { picked = it; buttons() }) {
+        when (it) {
+            is RoadmapTarget.Item -> dialogs.page(RoadmapRules.page(it.item))
+            is RoadmapTarget.Work -> if (it.task.step == null) panel.openTask(it.task) else panel.openStep(it.task, it.task.step)
+        }
+    }
+    /** 10 s while a model collects the plan, else once a minute; only while the tab shows. */
+    private val timer = Timer(TICK_MS) { if (state.map?.collecting == true || ++ticks % SLOW_TICKS == 0) load() }
+
+    init {
+        add(JPanel(BorderLayout()).apply {
+            add(SetupRow.buttons(sync, approve, reject, add, change, mark, task, remove), BorderLayout.CENTER)
+            add(note, BorderLayout.SOUTH)
+        }, BorderLayout.NORTH)
+        add(tree, BorderLayout.CENTER)
+        addAncestorListener(object : AncestorListenerAdapter() {
+            override fun ancestorAdded(event: AncestorEvent) {
+                timer.start()
+                load()
+            }
+
+            override fun ancestorRemoved(event: AncestorEvent) = timer.stop()
+        })
+        render()
+    }
+
+    /** EDT: the Collective project of this window; null — none, or no connection. */
+    fun bind(id: String?) {
+        if (id == projectId) return
+        val lost = refused
+        refused = null
+        settling = false
+        projectId = id
+        turn++
+        state = RoadmapState()
+        busy = false
+        asked++
+        render()
+        load()
+        lost?.let(::rescue)
+    }
+
+    /** The selected item of the approved plan: a draft is only read. */
+    private fun selected(): RoadmapItem? = (picked as? RoadmapTarget.Item)?.takeIf { !it.draft }?.item
+
+    internal fun load() {
+        val id = projectId ?: return
+        val request = ++asked
+        panel.loadRoadmap { of, answer ->
+            if (of != id || projectId != id || request != asked) return@loadRoadmap
+            state = answer.after(state)
+            if (settling) {
+                settling = false
+                busy = false
+            }
+            render()
+            refused?.let {
+                refused = null
+                restore(it)
+            }
+        }
+    }
+
+    private fun render() {
+        val m = state.map
+        tree.empty(if (m != null && m.active == null && m.draft == null) I18n.message("roadmap.none") else "")
+        tree.show(RoadmapRules.tree(state))
+        note.text = if (m?.collecting == true) I18n.message("roadmap.collecting", m.round) else ""
+        note.isVisible = note.text.isNotEmpty()
+        onTitle(if (m?.draft != null) 1 else 0)
+        buttons()
+    }
+
+    /** The buttons that the user sees now. */
+    internal fun shownButtons(): List<String> = listOf(sync, approve, reject, add, change, mark, task, remove).filter { it.isVisible && it.isEnabled }.map { it.text }
+
+    private fun buttons() {
+        val m = state.map
+        val i = selected()
+        sync.isVisible = m != null && RoadmapRules.modes(m).isNotEmpty()
+        approve.isVisible = m?.draft != null && !m.collecting
+        reject.isVisible = approve.isVisible
+        add.isVisible = m != null
+        change.isVisible = i != null
+        mark.isVisible = i?.suggest != null
+        i?.suggest?.let { mark.text = I18n.message("roadmap.mark", RoadmapRules.status(it)) }
+        task.isVisible = i != null && RoadmapRules.canHaveTask(i)
+        remove.isVisible = i != null && i.items.isEmpty() && i.tasks.isEmpty()
+        listOf(sync, approve, reject, add, change, mark, task, remove).forEach { it.isEnabled = !busy }
+    }
+
+    private fun syncMenu() {
+        val m = state.map ?: return
+        val menu = JBPopupMenu()
+        RoadmapRules.modes(m).forEach { mode ->
+            val text = when (mode) {
+                "partial" -> I18n.message("roadmap.sync_new", (m.active?.collectedAt ?: "").take(10))
+                "older" -> I18n.message("roadmap.sync_older") + if (m.unread > 0) " (${m.unread})" else ""
+                else -> I18n.message("roadmap.sync_full")
+            }
+            menu.add(JBMenuItem(text).apply { addActionListener { collect(mode, text) } })
+        }
+        menu.show(sync, 0, sync.height)
+    }
+
+    private fun seen(): Seen? = projectId?.let { Seen(turn, it, state.map?.active?.version ?: 0) }
+
+    internal fun collect(mode: String, title: String) {
+        val from = seen() ?: return
+        if (dialogs.confirm(I18n.message("roadmap.sync_confirm"), title)) act(from, { api, id -> api.collectRoadmap(id, mode) })
+    }
+
+    private fun decide(decision: String) {
+        val from = seen() ?: return
+        val d = state.map?.draft ?: return
+        val text = I18n.message(if (decision == "promote") "roadmap.confirm_approve" else "roadmap.confirm_reject", d.version)
+        if (dialogs.confirm(text, I18n.message("roadmap.draft", d.version))) act(from, { api, id -> api.decideRoadmap(id, d.id, decision) })
+    }
+
+    internal fun createTask(i: RoadmapItem) {
+        val from = seen() ?: return
+        if (!dialogs.confirm(I18n.message("roadmap.confirm_task", i.title), I18n.message("task.new"))) return
+        var made: TaskRef? = null
+        act(from, { api, id -> made = api.createRoadmapTask(id, i.key) }) { made?.let(panel::openTask) }
+    }
+
+    internal fun askRemove(i: RoadmapItem) {
+        val from = seen() ?: return
+        val why = dialogs.reason(I18n.message("roadmap.remove_reason", i.title)) ?: return
+        change(from, mapOf("op" to "remove", "key" to i.key, "note" to why))
+    }
+
+    internal fun send(change: Map<String, Any>) {
+        change(seen() ?: return, change)
+    }
+
+    private fun change(from: Seen, change: Map<String, Any>, typed: Typed? = null) =
+        act(from, { api, id -> api.editRoadmap(id, from.version, listOf(change)) }, typed)
+
+    internal fun edit(was: RoadmapItem?, form: RoadmapForm) {
+        val from = seen() ?: return
+        val typed = dialogs.form(was, form, RoadmapRules.parents(state.map?.active, was?.key)) ?: return
+        change(from, RoadmapRules.change(was, typed) ?: return, Typed(was, typed))
+    }
+
+    /** The form again, with what the user typed over the plan as it is now. */
+    private fun restore(t: Typed) {
+        val now = t.was?.let { state.map?.active?.item(it.key) }
+        when {
+            t.was == null -> edit(null, t.form)
+            now != null -> edit(now, RoadmapRules.rebase(t.was, t.form, now))
+            else -> rescue(t)
+        }
+    }
+
+    /** The item or the project of the form is gone: the text opens as a page to copy from. */
+    private fun rescue(t: Typed) {
+        dialogs.page(RoadmapRules.typed(t.form))
+        dialogs.error(I18n.message("roadmap.not_saved"))
+    }
+
+    /**
+     * Sends one action for the plan [from] that the user saw, says its failure and reads the plan again. [typed] is never
+     * lost: after a failure the form comes back ([restore]), or the text opens as a page ([rescue]).
+     */
+    private fun act(from: Seen, call: (CollectiveApi, String) -> Unit, typed: Typed? = null, done: () -> Unit = {}) {
+        if (from.turn != turn || busy) {
+            typed?.let(::rescue)
+            return
+        }
+        busy = true
+        buttons()
+        panel.changeRoadmap(from.projectId, call) { failure ->
+            // the dialog is modal, but the window lives on: the project may change while it is open
+            if (failure != null && (from.turn == turn || typed != null)) dialogs.error(failure)
+            if (from.turn != turn) {
+                if (failure != null) typed?.let(::rescue)
+                return@changeRoadmap
+            }
+            if (failure == null) done() else refused = typed
+            settling = true
+            load()
+        }
+    }
+
+    private companion object {
+        const val TICK_MS = 10_000
+        const val SLOW_TICKS = 6
+    }
+}
+
+/** The form of an item: a new one ([was] is null) or a change. */
+class RoadmapDialog private constructor(project: Project, was: RoadmapItem?, form: RoadmapForm, parents: List<Pair<Int, RoadmapItem>>) : DialogWrapper(project, true) {
+    private class Place(val key: String?, val text: String)
+
+    private val titleField = JBTextField(form.title)
+    private val summary = area(form.summary, 3)
+    private val details = area(form.details, 12)
+    private val status = ComboBox(RoadmapRules.STATUSES.toTypedArray()).apply {
+        renderer = textListCellRenderer { it?.let(RoadmapRules::status) ?: "" }
+        selectedItem = form.status
+    }
+    private val places = listOf(Place(null, I18n.message("roadmap.top"))) + parents.map { (depth, i) -> Place(i.key, "    ".repeat(depth) + i.title.take(80)) }
+    private val parent = ComboBox(places.toTypedArray()).apply {
+        renderer = textListCellRenderer { it?.text ?: "" }
+        selectedIndex = places.indexOfFirst { it.key == form.parent }.coerceAtLeast(0)
+    }
+    private val note = JBTextField(form.note)
+
+    init {
+        title = I18n.message(if (was == null) "roadmap.add" else "roadmap.edit")
+        init()
+    }
+
+    private fun area(text: String, rows: Int) = JBTextArea(text, rows, 60).apply { lineWrap = true; wrapStyleWord = true }
+
+    override fun createCenterPanel(): JComponent = FormBuilder.createFormBuilder()
+        .addLabeledComponent(I18n.message("task.title"), titleField)
+        .addLabeledComponent(I18n.message("roadmap.summary"), JBScrollPane(summary))
+        .addLabeledComponentFillVertically(I18n.message("roadmap.details"), JBScrollPane(details))
+        .addLabeledComponent(I18n.message("roadmap.status"), status)
+        .addLabeledComponent(I18n.message("roadmap.parent"), parent)
+        .addLabeledComponent(I18n.message("roadmap.note"), note)
+        .panel.apply { preferredSize = JBUI.size(680, 520) }
+
+    override fun getPreferredFocusedComponent(): JComponent = titleField
+
+    override fun doValidate(): ValidationInfo? = when {
+        titleField.text.trim().length !in 3..200 -> ValidationInfo(I18n.message("roadmap.title_length"), titleField)
+        note.text.isNotBlank() && note.text.trim().length !in 3..600 -> ValidationInfo(I18n.message("roadmap.note_length"), note)
+        else -> null
+    }
+
+    private fun result() = RoadmapForm(titleField.text, summary.text, details.text, status.selectedItem as String, (parent.selectedItem as Place).key, note.text)
+
+    companion object {
+        /** EDT, modal: null — cancelled. */
+        fun ask(project: Project, was: RoadmapItem?, form: RoadmapForm, parents: List<Pair<Int, RoadmapItem>>): RoadmapForm? =
+            RoadmapDialog(project, was, form, parents).let { if (it.showAndGet()) it.result() else null }
+    }
+}

@@ -53,7 +53,7 @@ import javax.swing.text.html.HTMLDocument
  * Connection generation ([CollectiveConnection]): a change of the server URL or the token drops the whole panel
  * state ([resetConnection]) and every result or queued action made for the previous connection.
  */
-class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Disposable {
+class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Disposable, RoadmapHost {
     private val poller = CollectivePoller.getInstance(project)
     private val cardExecutor = AppExecutorUtil.createBoundedScheduledExecutorService("Kolektyv poll", 1)
     private val feedExecutor = AppExecutorUtil.createBoundedScheduledExecutorService("Kolektyv feed", 1)
@@ -771,27 +771,63 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     }
 
     /** EDT: asks the structure of the bound project; [done] (EDT) gets the project id of the answer. */
-    fun loadStructure(done: (String, StructureState) -> Unit) {
+    fun loadStructure(done: (String, StructureState) -> Unit) =
+        askProject({ api, id -> StructureState.Known(api.structure(id)) }, { StructureState.Failed(it) }, done)
+
+    /** EDT: asks the development plan of the bound project; [done] (EDT) gets the project id of the answer. */
+    override fun loadRoadmap(done: (String, RoadmapState) -> Unit) =
+        askProject({ api, id -> RoadmapState(api.roadmap(id)) }, { RoadmapState(error = it) }, done)
+
+    private fun <T> askProject(load: (CollectiveApi, String) -> T, failed: (String) -> T, done: (String, T) -> Unit) {
         val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return
         val conn = uiConn
         ApplicationManager.getApplication().executeOnPooledThread {
             val answer = try {
                 val c = CollectiveConnection.read()
                 if (c.gen != conn) return@executeOnPooledThread
-                StructureState.Known(CollectiveApi(c.url, c.token).structure(scope.project.id))
+                load(CollectiveApi(c.url, c.token), scope.project.id)
             } catch (e: CollectiveApiException) {
-                StructureState.Failed(if (e.status == 404) I18n.message("side.old_server") else e.message)
+                failed(if (e.status == 404) I18n.message("side.old_server") else e.message)
             } catch (e: CredentialReadFailed) {
-                StructureState.Failed(I18n.message("error.token_read", e.message))
+                failed(I18n.message("error.token_read", e.message))
             } catch (e: RuntimeException) {
-                StructureState.Failed(I18n.message("error.unexpected_with", e.javaClass.simpleName))
+                failed(I18n.message("error.unexpected_with", e.javaClass.simpleName))
             }
             ui { if (uiConn == conn) done(scope.project.id, answer) }
         }
     }
 
+    /**
+     * EDT: one action with the development plan of the project [projectId]; [done] (EDT) always comes, with the failure or
+     * null. Nothing is sent when the connection or the project of the window changed since the user saw the plan.
+     */
+    override fun changeRoadmap(projectId: String, call: (CollectiveApi, String) -> Unit, done: (String?) -> Unit) {
+        val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound
+        if (scope?.project?.id != projectId) return done(I18n.message("knowledge.other_server"))
+        val conn = uiConn
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val failure = try {
+                val c = CollectiveConnection.read()
+                if (c.gen != conn) I18n.message("knowledge.other_server") else {
+                    call(CollectiveApi(c.url, c.token), projectId)
+                    null
+                }
+            } catch (e: CollectiveApiException) {
+                e.message
+            } catch (e: CredentialReadFailed) {
+                I18n.message("error.token_read", e.message)
+            } catch (e: RuntimeException) {
+                I18n.message("error.unexpected_with", e.javaClass.simpleName)
+            }
+            ui {
+                planningOf = null   // a new task under an item belongs to the tab «Planning» too
+                done(failure)
+            }
+        }
+    }
+
     /** EDT: opens [task] in its tab; without the IDE browser — selects it in the list of the tab «Tasks». */
-    fun openTask(task: TaskRef) {
+    override fun openTask(task: TaskRef) {
         if (TaskTabs.available()) {
             TaskTabs.open(project, task.id, task.title)
             return
@@ -801,7 +837,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     }
 
     /** EDT: opens the read-only page of a step: its goal, check, state and last events. */
-    fun openStep(task: TaskRef, stepId: String) {
+    override fun openStep(task: TaskRef, stepId: String) {
         var page: Page? = null
         runAction(uiConn, null, onFinish = { page?.let { StructurePages.open(project, it) } }) { s ->
             val step = s.api.step(task.id, stepId) ?: throw CollectiveApiException(404, "not_found", I18n.message("error.stale_decision"))
@@ -812,7 +848,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     /** EDT: [decision] for a line of the tab «Planning»; sent only when the server state still allows it. */
     fun decideTask(task: TaskRef, decision: String) {
         val conn = uiConn
-        val text = I18n.message("confirm.task", Decisions.label(decision), decision, task.title)
+        val text = DialogText.plain(I18n.message("confirm.task", Decisions.label(decision), decision, task.title))
         if (com.intellij.openapi.ui.Messages.showYesNoDialog(project, text, I18n.message("product.name"), com.intellij.openapi.ui.Messages.getQuestionIcon())
             != com.intellij.openapi.ui.Messages.YES) return
         runDecision(conn, CardViews.taskKey(task.id)) { s ->
@@ -993,7 +1029,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     fun collectKnowledge() {
         val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return
         val ok = com.intellij.openapi.ui.Messages.showOkCancelDialog(
-            project, I18n.message("knowledge.collect_confirm", scope.project.name), I18n.message("knowledge.collect"),
+            project, DialogText.plain(I18n.message("knowledge.collect_confirm", scope.project.name)), I18n.message("knowledge.collect"),
             I18n.message("knowledge.collect"), com.intellij.openapi.ui.Messages.getCancelButton(), null,
         ) == com.intellij.openapi.ui.Messages.OK
         if (!ok) return
@@ -1344,7 +1380,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     // ---- actions ----
 
     private fun confirm(text: String): Boolean =
-        Messages.showYesNoDialog(project, text, I18n.message("product.name"), Messages.getQuestionIcon()) == Messages.YES
+        Messages.showYesNoDialog(project, DialogText.plain(text), I18n.message("product.name"), Messages.getQuestionIcon()) == Messages.YES
 
     private fun taskKey(id: String) = CardViews.taskKey(id)
     private fun nodeKey(id: String) = CardViews.nodeKey(id)

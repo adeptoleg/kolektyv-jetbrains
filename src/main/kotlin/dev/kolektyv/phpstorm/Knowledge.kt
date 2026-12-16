@@ -126,7 +126,7 @@ class KnowledgeBanner : EditorNotificationProvider {
             }
             app.invokeLater({
                 if (failure != null) {
-                    com.intellij.openapi.ui.Messages.showErrorDialog(project, failure, I18n.message("product.name"))
+                    com.intellij.openapi.ui.Messages.showErrorDialog(project, DialogText.plain(failure), I18n.message("product.name"))
                 } else {
                     val status = if (decision == "promote") "active" else "rejected"
                     file.putUserData(KnowledgeFiles.REF, ref.copy(doc = ref.doc.copy(status = status)))
