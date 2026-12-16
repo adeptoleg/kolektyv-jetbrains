@@ -299,7 +299,7 @@ object SideTabs {
             isVisible = false
             addActionListener { picked?.let { panel.openTask(it) } }
         }
-        val planning = SideTree<TaskRef>("", onSelect = {
+        val planning = SideTree<TaskRef>("", doubleClick = true, onSelect = {
             picked = it
             val decision = Decisions.fromTree(it?.status)
             control.isVisible = decision != null

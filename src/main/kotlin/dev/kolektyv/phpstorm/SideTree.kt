@@ -48,11 +48,15 @@ object PathTree {
     }
 }
 
-/** A tree of [SideNode]s: a click or Enter opens an entry, and opens or closes a folder. */
+/**
+ * A tree of [SideNode]s: a click or Enter opens an entry, and opens or closes a folder. With [doubleClick] one click only
+ * selects an entry (for the buttons that follow the selection), and a double click opens it.
+ */
 class SideTree<T : Any>(
     empty: String,
     /** The entry of the selected line, null without one; called again after the tree changed. */
     private val onSelect: (T?) -> Unit = {},
+    private val doubleClick: Boolean = false,
     private val onOpen: (T) -> Unit,
 ) : JPanel(BorderLayout()) {
     private val top = DefaultMutableTreeNode()
@@ -84,7 +88,7 @@ class SideTree<T : Any>(
         tree.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 // only the text of the line: a click on the handle is already handled by the tree
-                if (e.button == MouseEvent.BUTTON1) tree.getPathForLocation(e.x, e.y)?.let(::activate)
+                if (e.button == MouseEvent.BUTTON1) tree.getPathForLocation(e.x, e.y)?.let { clicked(it, e.clickCount) }
             }
         })
         tree.addTreeSelectionListener { onSelect(nodeOf(tree.selectionPath?.lastPathComponent)?.open) }
@@ -96,6 +100,12 @@ class SideTree<T : Any>(
     private fun nodeOf(value: Any?): SideNode<T>? = (value as? DefaultMutableTreeNode)?.userObject as? SideNode<T>
 
     private fun keys(path: TreePath): List<String> = path.path.drop(1).mapNotNull { nodeOf(it)?.key }
+
+    /** Swing sends 1, then 2 for a double click: the entry opens once. */
+    internal fun clicked(path: TreePath, clickCount: Int) {
+        if (doubleClick && nodeOf(path.lastPathComponent)?.open != null && clickCount != 2) return
+        activate(path)
+    }
 
     internal fun activate(path: TreePath) {
         val n = nodeOf(path.lastPathComponent) ?: return
