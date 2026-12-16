@@ -103,6 +103,8 @@ class RoadmapPane(
     /** Only the newest request is shown. */
     private var asked = 0
     private var ticks = 0
+    /** A chosen filter or another project: the next plan that shows opens the way to the items that fit. */
+    private var reveal = true
 
     private val note = JBLabel().apply { putClientProperty("html.disable", true); border = JBUI.Borders.empty(2, 6) }
     private val sync = JButton(I18n.message("roadmap.sync")).apply { addActionListener { syncMenu() } }
@@ -117,6 +119,15 @@ class RoadmapPane(
     private val control = JButton().apply { addActionListener { work()?.let { t -> Decisions.fromTree(t.status)?.let { panel.decideTask(t, it) } } } }
     private val room = JButton(I18n.message("tab.open")).apply { addActionListener { work()?.let(panel::openTask) } }
     private val choose = JButton(I18n.message("scope.change")).apply { addActionListener { panel.chooseProject(this) } }
+    internal val filter = ComboBox(RoadmapFilter.entries.toTypedArray()).apply {
+        renderer = textListCellRenderer { it?.let { f -> I18n.message("roadmap.filter_${f.id}") } ?: "" }
+        selectedItem = CollectiveSettings.getInstance().planFilter
+        addActionListener {
+            CollectiveSettings.getInstance().planFilter = shown()
+            reveal = true
+            render()
+        }
+    }
     private val all = listOf(choose, sync, approve, reject, add, change, mark, task, remove, control, room)
     internal val tree = SideTree<RoadmapTarget>("", doubleClick = true, onSelect = { picked = it; buttons() }) {
         when (it) {
@@ -129,7 +140,7 @@ class RoadmapPane(
 
     init {
         add(JPanel(BorderLayout()).apply {
-            add(SetupRow.buttons(*all.toTypedArray()), BorderLayout.CENTER)
+            add(SetupRow.buttons(filter, *all.toTypedArray()), BorderLayout.CENTER)
             add(note, BorderLayout.SOUTH)
         }, BorderLayout.NORTH)
         add(tree, BorderLayout.CENTER)
@@ -162,12 +173,15 @@ class RoadmapPane(
         projectId = id
         turn++
         state = RoadmapState()
+        reveal = true
         busy = false
         asked++
         render()
         load()
         lost?.let(::rescue)
     }
+
+    private fun shown(): RoadmapFilter = filter.selectedItem as? RoadmapFilter ?: RoadmapFilter.ALL
 
     private fun work(): TaskRef? = (picked as? RoadmapTarget.Work)?.task
 
@@ -196,7 +210,12 @@ class RoadmapPane(
         val m = state.map
         // «nothing waits» only after the server said so, not while the answer is awaited
         tree.empty(side.hint ?: if (side.planning is PlanningState.Known) I18n.message("planning.empty") else "")
-        tree.show(RoadmapRules.planning(state, side.planning, side.everyProject))
+        tree.show(RoadmapRules.planning(state, side.planning, side.everyProject, shown()))
+        filter.isVisible = m?.active != null
+        if (reveal && m?.active != null) {
+            reveal = false
+            if (shown() != RoadmapFilter.ALL) tree.reveal { it is RoadmapTarget.Item && !it.draft && shown().fits(it.item) }
+        }
         note.text = if (m?.collecting == true) I18n.message("roadmap.collecting", m.round) else ""
         note.isVisible = note.text.isNotEmpty()
         onTitle(if (m?.draft != null) 1 else 0)

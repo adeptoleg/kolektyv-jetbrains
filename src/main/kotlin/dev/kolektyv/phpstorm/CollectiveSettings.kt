@@ -21,6 +21,8 @@ class CollectiveSettings : PersistentStateComponent<CollectiveSettings.State> {
         var followApp: Boolean = false
         /** UI language: a code of [I18n.LANGUAGES] or [I18n.AUTO] (the system language). */
         var language: String = I18n.AUTO
+        /** What the tab «Planning» shows of the plan: an id of [RoadmapFilter]. */
+        var planFilter: String = RoadmapFilter.ALL.id
     }
 
     private var state = State()
@@ -47,6 +49,12 @@ class CollectiveSettings : PersistentStateComponent<CollectiveSettings.State> {
         get() = state.language.takeIf { it == I18n.AUTO || I18n.supported(it) } ?: I18n.AUTO
         set(value) {
             state.language = value.takeIf { it == I18n.AUTO || I18n.supported(it) } ?: I18n.AUTO
+        }
+
+    var planFilter: RoadmapFilter
+        get() = RoadmapFilter.of(state.planFilter)
+        set(value) {
+            state.planFilter = value.id
         }
 
     companion object {

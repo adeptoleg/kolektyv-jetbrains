@@ -66,6 +66,7 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
     override fun tearDown() {
         try {
             I18n.override = null
+            CollectiveSettings.getInstance().planFilter = RoadmapFilter.ALL
         } finally {
             super.tearDown()
         }
@@ -95,6 +96,29 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertEquals(listOf("Синхронізація", "Додати пункт", "Змінити пункт", "Позначити: зроблено", "Нова задача", "Прибрати пункт"), p.shownButtons())
         p.pick("Ядро продажу")
         assertFalse("an item with parts is not removed", "Прибрати пункт" in p.shownButtons())
+    }
+
+    private fun RoadmapPane.rows(): List<String> =
+        (0 until tree.tree.rowCount).map { tree.tree.getPathForRow(it).lastPathComponent.toString().removePrefix("SideNode(text=").substringBefore(", hint") }
+
+    fun testTheFilterOpensTheWayToWhatFitsAndIsRemembered() {
+        val p = pane()
+        assertFalse("no plan — nothing to filter", p.filter.isVisible)
+        p.bind("p1")
+        answers.last()("p1", ready)
+        assertEquals("closed by default", listOf("План розвитку, редакція 21", "Ядро продажу"), p.rows())
+        p.filter.selectedItem = RoadmapFilter.ACTIVE
+        assertEquals(listOf("План розвитку, редакція 21", "Ядро продажу", "Оплата"), p.rows())
+        p.tree.tree.collapseRow(1)
+        p.load()
+        answers.last()("p1", next(22))
+        assertEquals("what the user closed stays closed", listOf("План розвитку, редакція 22", "Ядро продажу"), p.rows())
+
+        val later = pane()
+        assertEquals(RoadmapFilter.ACTIVE, later.filter.selectedItem)
+        later.bind("p1")
+        answers.last()("p1", ready)
+        assertEquals(listOf("План розвитку, редакція 21", "Ядро продажу", "Оплата"), later.rows())
     }
 
     fun testATaskIsStartedAndOpenedFromTheSameTab() {
