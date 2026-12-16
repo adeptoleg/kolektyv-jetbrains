@@ -169,7 +169,7 @@ class RoadmapPane(private val project: Project, private val panel: RoadmapHost, 
     }
 
     private fun askRemove(i: RoadmapItem) {
-        val why = Messages.showInputDialog(project, I18n.message("roadmap.remove_reason", i.title), I18n.message("roadmap.remove"), null, "",
+        val why = Messages.showInputDialog(project, DialogText.plain(I18n.message("roadmap.remove_reason", i.title)), I18n.message("roadmap.remove"), null, "",
             object : com.intellij.openapi.ui.InputValidator {
                 override fun checkInput(s: String?) = (s?.trim()?.length ?: 0) >= 3
                 override fun canClose(s: String?) = checkInput(s)
@@ -196,7 +196,7 @@ class RoadmapPane(private val project: Project, private val panel: RoadmapHost, 
         }
     }
 
-    private fun ask(text: String, title: String): Boolean = Messages.showOkCancelDialog(project, text, title, Messages.getOkButton(), Messages.getCancelButton(), null) == Messages.OK
+    private fun ask(text: String, title: String): Boolean = Messages.showOkCancelDialog(project, DialogText.plain(text), title, Messages.getOkButton(), Messages.getCancelButton(), null) == Messages.OK
 
     /** Sends one action, says its failure, reads the plan again and then calls [then] with the failure (null — done). */
     private fun act(call: (CollectiveApi, String) -> Unit, then: (String?) -> Unit = {}) {
@@ -208,7 +208,7 @@ class RoadmapPane(private val project: Project, private val panel: RoadmapHost, 
             if (projectId != id) return@changeRoadmap
             busy = false
             buttons()
-            if (failure != null) Messages.showErrorDialog(project, failure, I18n.message("product.name"))
+            if (failure != null) Messages.showErrorDialog(project, DialogText.plain(failure), I18n.message("product.name"))
             load { then(failure) }
         }
     }

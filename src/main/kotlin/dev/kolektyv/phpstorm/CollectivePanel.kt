@@ -848,7 +848,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     /** EDT: [decision] for a line of the tab «Planning»; sent only when the server state still allows it. */
     fun decideTask(task: TaskRef, decision: String) {
         val conn = uiConn
-        val text = I18n.message("confirm.task", Decisions.label(decision), decision, task.title)
+        val text = DialogText.plain(I18n.message("confirm.task", Decisions.label(decision), decision, task.title))
         if (com.intellij.openapi.ui.Messages.showYesNoDialog(project, text, I18n.message("product.name"), com.intellij.openapi.ui.Messages.getQuestionIcon())
             != com.intellij.openapi.ui.Messages.YES) return
         runDecision(conn, CardViews.taskKey(task.id)) { s ->
@@ -1029,7 +1029,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     fun collectKnowledge() {
         val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return
         val ok = com.intellij.openapi.ui.Messages.showOkCancelDialog(
-            project, I18n.message("knowledge.collect_confirm", scope.project.name), I18n.message("knowledge.collect"),
+            project, DialogText.plain(I18n.message("knowledge.collect_confirm", scope.project.name)), I18n.message("knowledge.collect"),
             I18n.message("knowledge.collect"), com.intellij.openapi.ui.Messages.getCancelButton(), null,
         ) == com.intellij.openapi.ui.Messages.OK
         if (!ok) return
@@ -1380,7 +1380,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     // ---- actions ----
 
     private fun confirm(text: String): Boolean =
-        Messages.showYesNoDialog(project, text, I18n.message("product.name"), Messages.getQuestionIcon()) == Messages.YES
+        Messages.showYesNoDialog(project, DialogText.plain(text), I18n.message("product.name"), Messages.getQuestionIcon()) == Messages.YES
 
     private fun taskKey(id: String) = CardViews.taskKey(id)
     private fun nodeKey(id: String) = CardViews.nodeKey(id)

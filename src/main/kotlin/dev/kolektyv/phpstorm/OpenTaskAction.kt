@@ -42,7 +42,7 @@ class OpenTaskAction : AnAction(), DumbAware {
             app.invokeLater({
                 @Suppress("UNCHECKED_CAST")
                 when (result) {
-                    is String -> Messages.showErrorDialog(project, result, I18n.message("product.name"))
+                    is String -> Messages.showErrorDialog(project, DialogText.plain(result), I18n.message("product.name"))
                     else -> show(project, result as List<TaskSummary>)
                 }
             }, project.disposed)

@@ -66,6 +66,14 @@ class RoadmapTest {
         assertTrue(text, "2026-12-01  Вирішили" in text && "doc: docs/a.md\nPR #3" in text)
     }
 
+    /** Security review of #20: a title of a model in a confirmation must not become HTML of the dialog. */
+    @Test
+    fun aDialogMessageHasNoTags() {
+        val text = DialogText.plain("<html><a href='http://x'>Так</a>\u202E &lt;b&gt;\nдалі")
+        assertTrue(text, '<' !in text && '>' !in text && "⟦U+202E⟧" in text && "\nдалі" in text)
+        assertEquals("Створити «Оплата»?", DialogText.plain("Створити «Оплата»?"))
+    }
+
     @Test
     fun onlyTheChangedFieldsAreSent() {
         val form = RoadmapForm.of(pay)

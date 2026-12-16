@@ -309,7 +309,7 @@ object SideTabs {
         val lessons = SideList<Lesson>(I18n.message("lessons.empty")) { panel.openLesson(it) }
         val docs = SideTree<String>(I18n.message("docs.empty")) {
             if (!ProjectFiles.open(project, it, null)) {
-                Messages.showErrorDialog(project, I18n.message("panel.no_file", it), I18n.message("product.name"))
+                Messages.showErrorDialog(project, DialogText.plain(I18n.message("panel.no_file", it)), I18n.message("product.name"))
             }
         }
         val knowledge = SideTree<KnowledgeTarget>(I18n.message("docs.empty")) {

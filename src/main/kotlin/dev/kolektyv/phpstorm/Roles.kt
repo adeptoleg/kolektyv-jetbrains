@@ -120,7 +120,7 @@ class RolesDialog(
                 }
                 app.invokeLater({
                     val (c, roles) = loaded.getOrElse {
-                        Messages.showErrorDialog(project, it.message, I18n.message("product.name"))
+                        Messages.showErrorDialog(project, DialogText.plain(it.message ?: I18n.message("error.unexpected")), I18n.message("product.name"))
                         return@invokeLater
                     }
                     val dialog = RolesDialog(project, title, roles)
@@ -153,7 +153,7 @@ class RolesDialog(
             ApplicationManager.getApplication().invokeLater({
                 val saved = if (done.isEmpty()) null else I18n.message("roles.saved", done.joinToString(", "))
                 if (failure != null) {
-                    Messages.showErrorDialog(project, listOfNotNull(saved, failure).joinToString("\n\n"), I18n.message("product.name"))
+                    Messages.showErrorDialog(project, DialogText.plain(listOfNotNull(saved, failure).joinToString("\n\n")), I18n.message("product.name"))
                 } else if (saved != null) {
                     Messages.showInfoMessage(project, saved, I18n.message("product.name"))
                 }

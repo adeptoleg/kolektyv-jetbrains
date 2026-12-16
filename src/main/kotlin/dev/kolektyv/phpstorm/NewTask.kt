@@ -263,7 +263,7 @@ class NewTaskDialog(
                     if (!isDisposed) reload(outcome.next)
                     outcome.warning?.let { Messages.showWarningDialog(project, it, I18n.message("product.name")) }
                 }
-                is ModelsOutcome.Failed -> Messages.showErrorDialog(project, outcome.message, I18n.message("product.name"))
+                is ModelsOutcome.Failed -> Messages.showErrorDialog(project, DialogText.plain(outcome.message), I18n.message("product.name"))
             }
         }
     }
