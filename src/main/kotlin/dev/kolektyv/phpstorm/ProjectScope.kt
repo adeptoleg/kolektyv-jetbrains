@@ -252,6 +252,13 @@ object Setup {
     fun canChooseScope(link: Link, scope: Scope?): Boolean = link == Link.OK || (link == Link.UNKNOWN && scope != null)
 
     /**
+     * The link after an answer that is not the own task list of the window: the list of the background poll or the
+     * knowledge of the project. The server accepted the token, so an unknown link becomes [Link.OK]; a link that a
+     * failure set stays until the next task list.
+     */
+    fun afterAnswer(previous: Link): Link = if (previous == Link.UNKNOWN) Link.OK else previous
+
+    /**
      * The link after a failed task list: 401/403 — the token was refused; 0 — no answer; any other error (5xx…) says
      * nothing about the token, so the link stays [previous] (only a list the server answered makes it [Link.OK]).
      */

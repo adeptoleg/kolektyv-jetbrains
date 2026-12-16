@@ -161,6 +161,16 @@ class TaskTabsTest {
     }
 
     @Test
+    fun anAnswerOfAnotherPollProvesTheLink() {
+        // calculacore 2026-12-16: the background poll had loaded the list 21 s before the window opened, so the window
+        // loaded none, the link stayed unknown and the tabs «Knowledge» and «Planning» were empty
+        assertEquals(Link.OK, Setup.afterAnswer(Link.UNKNOWN))
+        assertEquals(Link.OK, Setup.afterAnswer(Link.OK))
+        // a failure stays visible until the next task list
+        listOf(Link.REJECTED, Link.UNREACHABLE, Link.NO_TOKEN).forEach { assertEquals(it, Setup.afterAnswer(it)) }
+    }
+
+    @Test
     fun aTokenTheServerRefusesIsNoConnection() {
         // review of PR #6: a token alone is not a connection — a refused one or no answer keeps the way to fix it
         val bound = Scope.Bound(p("a", "/w/a"), chosen = false)
