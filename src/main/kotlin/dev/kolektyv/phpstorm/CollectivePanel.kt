@@ -144,6 +144,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private var planning: PlanningState = PlanningState.Unknown
     /** EDT: the scope of [planning]: after another project is chosen the old list is not shown. */
     private var planningScope: Scope? = null
+    /** The connection and the scope of the last planning answer that the window showed; written on the EDT. */
+    @Volatile private var planningOf: Pair<Long, Scope?>? = null
     /** EDT: the side tabs ([SideTabs]) get the data this panel loads. */
     var onSide: (SideState) -> Unit = {}
     private var appFound = false
@@ -267,6 +269,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             // the card, the feed and the picker of the old connection are dropped before the window shows them.
             resetConnection(connections.current)
             showLastTaskList()
+            // a description may be approved on the web page while the window was hidden
+            KnowledgeState.getInstance(project).invalidate()
             poller.pollSelectedNow()
             clockFuture = AppExecutorUtil.getAppScheduledExecutorService()
                 .scheduleWithFixedDelay(::clockTick, 0, PollIntervals.TICK_MS, TimeUnit.MILLISECONDS)
@@ -280,7 +284,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         val s = poller.lastTaskList ?: return
         if (!connections.isCurrent(s.gen) || CollectiveSettings.getInstance().serverUrl != s.url) return
         resetConnection(s.gen)
-        if (uiConn == s.gen) setPickerEntries(pickerOverrides.apply(s, s.entries))
+        if (uiConn != s.gen) return
+        setPickerEntries(pickerOverrides.apply(s, s.entries))
+        // This list is fresh, so the window does not load its own for up to a minute: without the link the side tabs
+        // stay empty for that time.
+        setLink(Setup.afterAnswer(link), appFound)
     }
 
     /** Cancels the clock and the poll jobs. Interrupts the running requests; the visibility generation stops the rest. */
@@ -435,6 +443,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
                     val api = CollectiveApi(c.url, c.token)
                     loadKnowledge(api, c, gen)
                     loadLessons(api, c, gen)
+                    // the list of the background poll was fresh when the window opened: do not wait for the next one
+                    if (planningOf != c.gen to ProjectScopes.getInstance(project).current(c.gen)) loadPlanning(api, c, gen)
                 }
                 return
             }
@@ -729,9 +739,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         if (!state.due(scope.project.id, c.gen, now)) return
         try {
             val k = api.knowledge(scope.project.id)
-            state.loaded(k, c.gen, now)
             uiLive(gen, c) {
+                // only an answer that the window shows counts: a dropped one is asked again at the next tick
+                state.loaded(k, c.gen, now)
                 knowledge = k
+                link = Setup.afterAnswer(link)
                 renderScope()
             }
         } catch (e: CollectiveApiException) {
@@ -752,6 +764,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             if (ProjectScopes.getInstance(project).current(uiConn) == scope) {
                 planning = answer.after(planning.takeIf { planningScope == scope } ?: PlanningState.Unknown)
                 planningScope = scope
+                planningOf = c.gen to scope
                 renderScope()
             }
         }
