@@ -1,0 +1,185 @@
+package dev.kolektyv.phpstorm
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.intellij.ui.AncestorListenerAdapter
+import com.intellij.ui.DocumentAdapter
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.JBTextArea
+import com.intellij.util.ui.JBUI
+import java.awt.BorderLayout
+import javax.swing.JButton
+import javax.swing.JPanel
+import javax.swing.Timer
+import javax.swing.event.AncestorEvent
+import javax.swing.event.DocumentEvent
+
+/** One question to the consultant; a null [answer] — none yet, or the session ended without one. */
+data class ConsultTurn(val id: Long, val question: String, val answer: String?)
+
+/** `GET /api/v1/projects/{id}/consult`: [state] of the last question — none / working / answered / failed; [talk] — the oldest first. */
+data class Consultation(val state: String, val talk: List<ConsultTurn>) {
+    val working: Boolean get() = state == "working"
+}
+
+object ConsultJson {
+    fun parse(json: String): Consultation {
+        val d = JsonParser.parseString(json).asJsonObject.objOrNull("data") ?: JsonObject()
+        return Consultation(
+            d.str("state").ifEmpty { "none" },
+            d.objects("talk").map { ConsultTurn(it.longOrNull("id") ?: 0, it.str("question"), it.strOrNull("answer")) },
+        )
+    }
+}
+
+/** The last answer about the consultation: [talk] stays after a failure, marked by [error]. */
+data class ConsultState(val talk: Consultation? = null, val error: String? = null) {
+    fun after(previous: ConsultState): ConsultState = if (talk == null) copy(talk = previous.talk) else this
+}
+
+/** Pure rules of the tab «Consultant». */
+object ConsultRules {
+    /** The server refuses a longer question. */
+    const val MAX_LENGTH = 4000
+
+    fun mayAsk(text: String): Boolean = text.trim().length in 1..MAX_LENGTH
+
+    /** The newest question first. The text of a model is shown as it is: plain text, hidden characters made visible. */
+    fun transcript(c: Consultation): String = c.talk.asReversed().mapIndexed { i, t ->
+        val answer = t.answer ?: I18n.message(if (i == 0 && c.working) "consult.working" else "consult.failed")
+        "» " + MarkdownText.visible(t.question) + "\n\n" + MarkdownText.visible(answer)
+    }.joinToString("\n\n────────\n\n")
+}
+
+/** What the tab needs from the window ([CollectivePanel]). EDT. */
+interface ConsultHost {
+    /** [done] gets the project id of the answer. */
+    fun loadConsult(done: (String, ConsultState) -> Unit)
+
+    /** One question about the project [projectId]; [done] always comes: the failure, or null. */
+    fun askConsult(projectId: String, question: String, done: (String?) -> Unit)
+}
+
+/**
+ * The tab «Consultant»: a short question about the code of the bound project. One model session of the Collective reads the
+ * main branch and answers; no task and no plan. The typed question stays until the server takes it.
+ */
+class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
+    private var projectId: String? = null
+    private var side = SideState(emptyList(), null)
+    private var state = ConsultState()
+    /** A question is on its way: no second one. */
+    private var sending = false
+    /** Only the newest request is shown. */
+    private var asked = 0
+    private var refusal: String? = null
+
+    internal val question = JBTextArea(3, 20).apply {
+        lineWrap = true
+        wrapStyleWord = true
+        emptyText.text = I18n.message("consult.placeholder")
+        document.addDocumentListener(object : DocumentAdapter() {
+            override fun textChanged(e: DocumentEvent) = buttons()
+        })
+    }
+    internal val ask = JButton(I18n.message("consult.ask")).apply { addActionListener { send() } }
+    internal val note = JBLabel().apply { putClientProperty("html.disable", true); border = JBUI.Borders.empty(2, 6) }
+    internal val answers = JBTextArea().apply {
+        isEditable = false
+        lineWrap = true
+        wrapStyleWord = true
+        border = JBUI.Borders.empty(6)
+    }
+    /** Only while the consultant reads and the tab shows. */
+    private val timer = Timer(TICK_MS) { if (state.talk?.working == true) load() }
+
+    init {
+        add(JPanel(BorderLayout()).apply {
+            add(JBScrollPane(question), BorderLayout.CENTER)
+            add(JPanel(BorderLayout()).apply {
+                add(SetupRow.buttons(ask), BorderLayout.WEST)
+                add(note, BorderLayout.CENTER)
+            }, BorderLayout.SOUTH)
+        }, BorderLayout.NORTH)
+        add(JBScrollPane(answers), BorderLayout.CENTER)
+        addAncestorListener(object : AncestorListenerAdapter() {
+            override fun ancestorAdded(event: AncestorEvent) {
+                timer.start()
+                load()
+            }
+
+            override fun ancestorRemoved(event: AncestorEvent) = timer.stop()
+        })
+        render()
+    }
+
+    /** EDT: what the window knows now. Another project — another talk; the typed question stays. */
+    fun update(s: SideState) {
+        side = s
+        if (s.projectId != projectId) {
+            projectId = s.projectId
+            state = ConsultState()
+            refusal = null
+            sending = false
+            asked++
+            if (isShowing) load()
+        }
+        render()
+    }
+
+    internal fun load() {
+        val id = projectId ?: return
+        val request = ++asked
+        panel.loadConsult { of, answer ->
+            if (of == id && projectId == id && request == asked) {
+                state = answer.after(state)
+                render()
+            }
+        }
+    }
+
+    internal fun send() {
+        val id = projectId ?: return
+        val text = question.text
+        if (sending || state.talk?.working == true || !ConsultRules.mayAsk(text)) return
+        sending = true
+        refusal = null
+        render()
+        panel.askConsult(id, text.trim()) { failure ->
+            // the answer about another project (the user changed it meanwhile) does not touch this one
+            if (projectId == id) {
+                sending = false
+                refusal = failure
+                if (failure == null && question.text == text) question.text = ""
+                render()
+                load()
+            }
+        }
+    }
+
+    private fun buttons() {
+        ask.isEnabled = projectId != null && !sending && state.talk?.working != true && ConsultRules.mayAsk(question.text)
+    }
+
+    private fun render() {
+        val problem = refusal ?: state.error
+        note.text = when {
+            projectId == null -> MarkdownText.visible(side.hint ?: I18n.message("scope.one_project"))
+            problem != null -> I18n.message("error.prefix", MarkdownText.visible(problem))
+            else -> I18n.message("consult.hint")
+        }
+        note.toolTipText = null
+        val text = state.talk?.let(ConsultRules::transcript).orEmpty()
+        // the same text is not set again: the selection and the scroll position stay
+        if (answers.text != text) {
+            answers.text = text
+            answers.caretPosition = 0
+        }
+        buttons()
+    }
+
+    private companion object {
+        const val TICK_MS = 3_000
+    }
+}

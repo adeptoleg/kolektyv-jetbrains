@@ -53,7 +53,7 @@ import javax.swing.text.html.HTMLDocument
  * Connection generation ([CollectiveConnection]): a change of the server URL or the token drops the whole panel
  * state ([resetConnection]) and every result or queued action made for the previous connection.
  */
-class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Disposable, RoadmapHost {
+class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Disposable, RoadmapHost, ConsultHost {
     private val poller = CollectivePoller.getInstance(project)
     private val cardExecutor = AppExecutorUtil.createBoundedScheduledExecutorService("Kolektyv poll", 1)
     private val feedExecutor = AppExecutorUtil.createBoundedScheduledExecutorService("Kolektyv feed", 1)
@@ -780,6 +780,12 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
 
     override fun searchRoadmap(query: String, done: (String, RoadmapFound) -> Unit) =
         askProject({ api, id -> RoadmapFound(api.searchRoadmap(id, query)) }, { RoadmapFound(error = it) }, done)
+
+    override fun loadConsult(done: (String, ConsultState) -> Unit) =
+        askProject({ api, id -> ConsultState(api.consult(id)) }, { ConsultState(error = it) }, done)
+
+    override fun askConsult(projectId: String, question: String, done: (String?) -> Unit) =
+        changeRoadmap(projectId, { api, id -> api.askConsult(id, question) }, done)
 
     private fun <T> askProject(load: (CollectiveApi, String) -> T, failed: (String) -> T, done: (String, T) -> Unit) {
         val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return

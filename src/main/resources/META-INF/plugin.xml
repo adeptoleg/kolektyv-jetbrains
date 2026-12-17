@@ -18,6 +18,7 @@ repository and checks it itself. Decisions stay with you. This plugin brings the
   <li>each task in its own editor tab, with charts and project images; only the tasks of the open project;</li>
   <li>«New task» with a choice of the work scheme and the models of its roles;</li>
   <li>planning: what waits for you, the development plan of the project with the tasks of each item, search and filter;</li>
+  <li>«Consultant»: a short question about the code, answered by one read-only model session;</li>
   <li>knowledge and documentation: the project description, the map of the modules, the data models, the documents of the
       project; lessons that the team learned and that wait for your decision;</li>
   <li>read-only tools for the AI roles on the MCP server of the IDE (when you turn it on): new inspection problems of a
@@ -31,6 +32,8 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>New tab «Consultant»: ask a short question about the code of the project. One model reads the main branch and
+      answers, without a task and a plan (needs a current Kolektyv server).</li>
   <li>«Planning»: search the development plan by words, an item key or a pull request number (needs a current Kolektyv
       server); copy a link to an item.</li>
   <li>«Planning»: show the whole plan, only the items that are not done, or only the items in progress.</li>

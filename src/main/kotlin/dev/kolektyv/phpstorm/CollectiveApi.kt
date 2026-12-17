@@ -149,6 +149,14 @@ class CollectiveApi(
         post("/api/v1/projects/${seg(projectId)}/knowledge/$docId/decision", mapOf("decision" to decision), OK)
     }
 
+    /** `GET /api/v1/projects/{id}/consult`: the last questions to the consultant; 404 — an older server. */
+    fun consult(projectId: String): Consultation = ConsultJson.parse(get("/api/v1/projects/${seg(projectId)}/consult"))
+
+    /** `POST /api/v1/projects/{id}/consult`: one model session answers [question]; 409 — a rule (it still answers, the daily limit). */
+    fun askConsult(projectId: String, question: String) {
+        post("/api/v1/projects/${seg(projectId)}/consult", mapOf("question" to question), ACCEPTED)
+    }
+
     /** `GET /api/v1/tasks/{id}/roles`: who occupies each role of the task and from where. */
     fun roles(taskId: String): TaskRoles = RolesJson.parse(get("/api/v1/tasks/${seg(taskId)}/roles"))
 
