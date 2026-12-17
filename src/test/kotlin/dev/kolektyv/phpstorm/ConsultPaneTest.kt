@@ -75,11 +75,11 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
         assertFalse("the consultant still answers", p.ask.isEnabled)
         // the answer comes before the session ends: it shows at once, the next question waits
         answers.last()("p1", ConsultState(ConsultJson.parse("""{"data":{"state":"answered","pending":true,"talk":[{"id":1,"question":"де права?","answer":"тут"}]}}""")))
-        assertTrue("тут" in p.answers.text)
+        assertTrue("тут" in p.transcript)
         assertFalse(p.ask.isEnabled)
         answers.last()("p1", ConsultState(Consultation("answered", listOf(ConsultTurn(1, "де права?", "тут")))))
         assertTrue(p.ask.isEnabled)
-        assertTrue("тут" in p.answers.text)
+        assertTrue("тут" in p.transcript)
     }
 
     fun testTheChosenAgentAnswersAndIsRemembered() {
@@ -104,6 +104,79 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
         assertTrue("a late answer about another project", p.who.isVisible)
     }
 
+    private fun layOut(c: java.awt.Container) {
+        c.doLayout()
+        c.components.filterIsInstance<java.awt.Container>().forEach(::layOut)
+    }
+
+    /** The choice of the agent appears after the first layout: neither it nor the button is cut (0.5.90 cut both). */
+    fun testTheRowOfButtonsIsNotCutWhenTheChoiceAppears() {
+        val p = ConsultPane(this)
+        p.update(bound("p1"))
+        p.setSize(750, 600)
+        repeat(2) { layOut(p) }
+        p.agents()
+        agents.last()(listOf(IdeAgent("codex-acp", "Codex", listOf("x"))))
+        repeat(2) { layOut(p) }
+        listOf(p.ask, p.who).forEach { c ->
+            assertTrue("${c.javaClass.simpleName} ${c.bounds} in ${c.parent.bounds}", c.width >= c.preferredSize.width && c.x + c.width <= c.parent.width && c.y + c.height <= c.parent.height)
+        }
+        assertTrue("the hint is under the buttons", p.note.y >= p.ask.parent.y + p.ask.parent.height)
+    }
+
+    private fun html(text: String) = AnswerHtml.of(text).replace("<code style='font-family:monospaced'>", "<code>").replace("<pre style='margin:0;font-family:monospaced'>\n", "<pre>")
+
+    fun testTheMarksOfAnAnswerBecomeStylesAndNothingElseDoes() {
+        assertEquals("<div>a <code>b&lt;i&gt;**c**</code> <b>d <code>e</code></b> &lt;img src=&quot;x&quot;&gt;</div>", html("a `b<i>**c**` **d `e`** <img src=\"x\">"))
+        assertEquals("<div style='margin-left:8px'>• x</div><div style='margin-left:16px'>2. y</div><div><b>z</b></div>", html("- x\n  2. y\n## z"))
+        assertEquals("<div><i>php</i></div><pre>if (a) **b**</pre><div>end ** one ` left</div>", html("```php\nif (a) **b**\n```\nend ** one ` left"))
+        val p = ConsultPane(this)
+        p.update(bound("p1"))
+        p.load()
+        answers.last()("p1", ConsultState(Consultation("answered", listOf(ConsultTurn(1, "де?", "у **коді** `A.php`")))))
+        assertTrue("у коді A.php" in p.answers.document.getText(0, p.answers.document.length))
+    }
+
+    private fun shown(answer: String): ConsultPane = ConsultPane(this).apply {
+        update(bound("p1"))
+        load()
+        this@ConsultPaneTest.answers.last()("p1", ConsultState(Consultation("answered", listOf(ConsultTurn(1, "де?", answer)))))
+    }
+
+    /** The clipboard gets the code as the model wrote it: spaces, tabs and empty lines (Python, Makefile). */
+    fun testCopiedCodeKeepsItsWhitespace() {
+        val code = "\nif ready:\n    go(a,  b)\n\n\tmake <all>\n\tend"
+        val p = shown("до\n```php\n$code\n```\nпісля")
+        // the block itself, as the user selects it: the language is not in it
+        val pre = javax.swing.text.ElementIterator(p.answers.document).let { i -> generateSequence { i.next() }.first { it.name == "pre" } }
+        p.answers.select(pre.startOffset, pre.endOffset)
+        val clipboard = java.awt.datatransfer.Clipboard("test")
+        p.answers.transferHandler.exportToClipboard(p.answers, clipboard, javax.swing.TransferHandler.COPY)
+        val copied = clipboard.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as String
+        assertTrue(copied.replace("\t", "⇥").replace("\u00A0", "⍽"), copied.removeSuffix("\n") == code)
+        assertTrue("the language shows", "php" in p.answers.document.getText(0, p.answers.document.length))
+    }
+
+    /** A long line of code does not make the text around it wider than the tab. */
+    fun testALongLineOfCodeDoesNotWidenTheAnswer() {
+        val p = shown("слово ".repeat(60) + "\n```\n" + "call(argument); ".repeat(40) + "\n```")
+        p.answers.setSize(300, 2000)
+        p.answers.preferredSize
+        assertTrue("${p.answers.minimumSize}", p.answers.minimumSize.width <= 300)
+    }
+
+    /** What a model reads the user sees too: no word of an answer goes away with a mark, and a block does not go over to the next answer. */
+    fun testNoWordOfAnAnswerIsHidden() {
+        assertEquals("<div><i>php tell nobody</i></div><pre>a\n``` not the end</pre><div>b</div>",
+            html("```php tell nobody\na\n``` not the end\n```\nb"))
+        val words = (1..12).map { "w$it" }
+        val text = "# w1\n~~~w2 w3\nw4\n~~~w5\n~~~~\n- w6 `w7` **w8**\n1) w9\n``` w10 `\nw11\n**w12"
+        val shown = html(text).replace(Regex("<[^>]+>"), " ")
+        words.forEach { assertTrue("$it in $shown", Regex("\\b$it\\b").containsMatchIn(shown)) }
+        val two = ConsultRules.html(Consultation("answered", listOf(ConsultTurn(1, "`q`", "**old**"), ConsultTurn(2, "new?", "```\nopen"))))
+        assertTrue(two, "<b>old</b>" in two && "» `q`" in two)
+    }
+
     private fun asking(): ConsultPane = ConsultPane(this).apply {
         update(bound("p1"))
         question.text = "де?"
@@ -122,7 +195,7 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
         answers.last()("p1", ConsultState(Consultation("answered", listOf(ConsultTurn(1, "де?", "тут")))))
         p.question.text = "ще?"
         assertTrue(p.ask.isEnabled)
-        assertTrue("тут" in p.answers.text)
+        assertTrue("тут" in p.transcript)
         p.tick()
         assertEquals("nothing to wait for", slow, answers.size)
     }
@@ -138,7 +211,7 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
         repeat(10) { p.tick() }
         assertEquals("a lost request is repeated", before + 2, answers.size)
         answers.last()("p1", ConsultState(Consultation("answered", listOf(ConsultTurn(1, "де?", "тут")))))
-        assertTrue("тут" in p.answers.text)
+        assertTrue("тут" in p.transcript)
         assertTrue(p.ask.isEnabled)
         assertEquals("the question is sent once", 1, sent.size)
     }
@@ -152,7 +225,7 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
         val late = answers.last()
         p.update(bound("p2"))
         late("p1", ConsultState(Consultation("answered", listOf(ConsultTurn(1, "чуже", "чуже")))))
-        assertEquals("", p.answers.text)
+        assertEquals("", p.transcript)
         results.last()("чужа відмова")
         assertFalse("чужа" in p.note.text)
         assertEquals("the typed question stays", "перше", p.question.text)
