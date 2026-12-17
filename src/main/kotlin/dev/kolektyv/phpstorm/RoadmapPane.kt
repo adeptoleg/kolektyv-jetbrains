@@ -1,5 +1,6 @@
 package dev.kolektyv.phpstorm
 
+import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.DialogWrapper
@@ -8,6 +9,8 @@ import com.intellij.openapi.ui.JBPopupMenu
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.ui.AncestorListenerAdapter
+import com.intellij.ui.DocumentAdapter
+import com.intellij.ui.SearchTextField
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
@@ -16,16 +19,21 @@ import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.util.ui.FormBuilder
 import com.intellij.util.ui.JBUI
 import java.awt.BorderLayout
+import java.awt.datatransfer.StringSelection
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.Timer
 import javax.swing.event.AncestorEvent
+import javax.swing.event.DocumentEvent
 
 /** What the tab needs from the window ([CollectivePanel]): the plan of the bound project, one action with it, and the tasks. EDT. */
 interface RoadmapHost {
     /** [done] gets the project id of the answer. */
     fun loadRoadmap(done: (String, RoadmapState) -> Unit)
+
+    /** Looks for [query] in the approved plan; [done] gets the project id of the answer. */
+    fun searchRoadmap(query: String, done: (String, RoadmapFound) -> Unit)
 
     /** [done] always comes: the failure, or null. */
     fun changeRoadmap(projectId: String, call: (CollectiveApi, String) -> Unit, done: (String?) -> Unit)
@@ -128,7 +136,23 @@ class RoadmapPane(
             render()
         }
     }
-    private val all = listOf(choose, sync, approve, reject, add, change, mark, task, remove, control, room)
+    /** Typing asks the server a moment after the last key. */
+    internal val query = SearchTextField(false).apply {
+        textEditor.emptyText.text = I18n.message("roadmap.find")
+        textEditor.columns = 16
+        addDocumentListener(object : DocumentAdapter() {
+            override fun textChanged(e: DocumentEvent) {
+                searched++   // an answer on its way is about the text that was
+                typing.restart()
+            }
+        })
+    }
+    private val typing = Timer(TYPING_MS) { search() }.apply { isRepeats = false }
+    private var found = RoadmapFound()
+    /** Only the answer to the newest search is shown. */
+    private var searched = 0
+    private val link = JButton(I18n.message("roadmap.copy_link")).apply { addActionListener { copyLink() } }
+    private val all = listOf(choose, sync, approve, reject, add, change, mark, task, remove, link, control, room)
     internal val tree = SideTree<RoadmapTarget>("", doubleClick = true, onSelect = { picked = it; buttons() }) {
         when (it) {
             is RoadmapTarget.Item -> dialogs.page(RoadmapRules.page(it.item))
@@ -140,7 +164,7 @@ class RoadmapPane(
 
     init {
         add(JPanel(BorderLayout()).apply {
-            add(SetupRow.buttons(filter, *all.toTypedArray()), BorderLayout.CENTER)
+            add(SetupRow.buttons(query, filter, *all.toTypedArray()), BorderLayout.CENTER)
             add(note, BorderLayout.SOUTH)
         }, BorderLayout.NORTH)
         add(tree, BorderLayout.CENTER)
@@ -173,6 +197,10 @@ class RoadmapPane(
         projectId = id
         turn++
         state = RoadmapState()
+        query.text = ""
+        typing.stop()
+        searched++
+        found = RoadmapFound()
         reveal = true
         busy = false
         asked++
@@ -182,6 +210,31 @@ class RoadmapPane(
     }
 
     private fun shown(): RoadmapFilter = filter.selectedItem as? RoadmapFilter ?: RoadmapFilter.ALL
+
+    private fun view() = RoadmapView(shown(), found.keys)
+
+    /** Asks for what the field has now; an empty field shows the plan again. After a failure the plan shows without a search. */
+    internal fun search() {
+        val id = projectId ?: return
+        val text = query.text.trim().take(MAX_QUERY)
+        val request = ++searched
+        fun show(f: RoadmapFound) {
+            found = f
+            reveal = true
+            render()
+        }
+        if (text.isEmpty()) return show(RoadmapFound())
+        panel.searchRoadmap(text) { of, answer ->
+            if (of == id && projectId == id && request == searched) show(answer)
+        }
+    }
+
+    private fun copyLink() {
+        val id = projectId ?: return
+        val t = picked as? RoadmapTarget.Item ?: return
+        val draft = if (t.draft) state.map?.draft?.version else null
+        CopyPasteManager.getInstance().setContents(StringSelection(RoadmapRules.link(CollectiveSettings.getInstance().serverUrl, id, t.item.key, draft)))
+    }
 
     private fun work(): TaskRef? = (picked as? RoadmapTarget.Work)?.task
 
@@ -193,7 +246,10 @@ class RoadmapPane(
         val request = ++asked
         panel.loadRoadmap { of, answer ->
             if (of != id || projectId != id || request != asked) return@loadRoadmap
+            val seen = state.map?.active?.version
             state = answer.after(state)
+            // also while an answer is awaited: it is about the plan that was
+            if (query.text.isNotBlank() && seen != state.map?.active?.version) search()
             if (settling) {
                 settling = false
                 busy = false
@@ -210,13 +266,15 @@ class RoadmapPane(
         val m = state.map
         // «nothing waits» only after the server said so, not while the answer is awaited
         tree.empty(side.hint ?: if (side.planning is PlanningState.Known) I18n.message("planning.empty") else "")
-        tree.show(RoadmapRules.planning(state, side.planning, side.everyProject, shown()))
+        tree.show(RoadmapRules.planning(state, side.planning, side.everyProject, view()))
         filter.isVisible = m?.active != null
+        query.isVisible = filter.isVisible
+        filter.isEnabled = found.keys == null   // a search goes through the whole plan
         if (reveal && m?.active != null) {
             reveal = false
-            if (shown() != RoadmapFilter.ALL) tree.reveal { it is RoadmapTarget.Item && !it.draft && shown().fits(it.item) }
+            view().let { v -> if (!v.everything) tree.reveal { it is RoadmapTarget.Item && !it.draft && v.fits(it.item) } }
         }
-        note.text = if (m?.collecting == true) I18n.message("roadmap.collecting", m.round) else ""
+        note.text = if (m?.collecting == true) I18n.message("roadmap.collecting", m.round) else found.error ?: ""
         note.isVisible = note.text.isNotEmpty()
         onTitle(if (m?.draft != null) 1 else 0)
         buttons()
@@ -236,13 +294,14 @@ class RoadmapPane(
         mark.isVisible = i?.suggest != null
         i?.suggest?.let { mark.text = I18n.message("roadmap.mark", RoadmapRules.status(it)) }
         task.isVisible = i != null && RoadmapRules.canHaveTask(i)
+        link.isVisible = picked is RoadmapTarget.Item
         remove.isVisible = i != null && i.items.isEmpty() && i.tasks.isEmpty()
         val decision = Decisions.fromTree(work()?.status)
         control.isVisible = decision != null
         decision?.let { control.text = Decisions.label(it) }
         room.isVisible = work() != null
         choose.isVisible = side.choose
-        (all - setOf(control, room, choose)).forEach { it.isEnabled = !busy }
+        (all - setOf(control, room, choose, link)).forEach { it.isEnabled = !busy }
     }
 
     private fun syncMenu() {
@@ -342,6 +401,9 @@ class RoadmapPane(
     private companion object {
         const val TICK_MS = 10_000
         const val SLOW_TICKS = 6
+        const val TYPING_MS = 300
+        /** The server takes no longer one. */
+        const val MAX_QUERY = 300
     }
 }
 

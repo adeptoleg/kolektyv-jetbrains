@@ -114,6 +114,10 @@ class CollectiveApi(
     /** `GET /api/v1/projects/{id}/roadmap`: the development plan, its draft and the collection; 404 — an older server. */
     fun roadmap(projectId: String): Roadmap = RoadmapJson.parse(get("/api/v1/projects/${seg(projectId)}/roadmap"))
 
+    /** `GET …/roadmap/search`: the keys of the items that the words, the key or the number of a PR in [query] find; 404 — an older server. */
+    fun searchRoadmap(projectId: String, query: String): Set<String> =
+        RoadmapJson.found(get("/api/v1/projects/${seg(projectId)}/roadmap/search", mapOf("q" to query)))
+
     /** `POST /api/v1/projects/{id}/roadmap`: a model reads the sources ([mode] — partial | older | full); 409 — a rule. */
     fun collectRoadmap(projectId: String, mode: String) {
         post("/api/v1/projects/${seg(projectId)}/roadmap", mapOf("mode" to mode), ACCEPTED)

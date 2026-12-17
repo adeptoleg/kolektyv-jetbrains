@@ -778,6 +778,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     override fun loadRoadmap(done: (String, RoadmapState) -> Unit) =
         askProject({ api, id -> RoadmapState(api.roadmap(id)) }, { RoadmapState(error = it) }, done)
 
+    override fun searchRoadmap(query: String, done: (String, RoadmapFound) -> Unit) =
+        askProject({ api, id -> RoadmapFound(api.searchRoadmap(id, query)) }, { RoadmapFound(error = it) }, done)
+
     private fun <T> askProject(load: (CollectiveApi, String) -> T, failed: (String) -> T, done: (String, T) -> Unit) {
         val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return
         val conn = uiConn
