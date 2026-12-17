@@ -2,6 +2,7 @@ package dev.kolektyv.phpstorm
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.Messages
@@ -20,6 +21,8 @@ import java.awt.Component
 import java.awt.FlowLayout
 import java.awt.KeyboardFocusManager
 import java.awt.Point
+import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledFuture
@@ -146,6 +149,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private var planningScope: Scope? = null
     /** The connection and the scope of the last planning answer that the window showed; written on the EDT. */
     @Volatile private var planningOf: Pair<Long, Scope?>? = null
+    /** The agents of the IDE that answer a question now: they stop with the window. */
+    private val consultants = CopyOnWriteArrayList<IdeConsultant>()
     /** EDT: the side tabs ([SideTabs]) get the data this panel loads. */
     var onSide: (SideState) -> Unit = {}
     private var appFound = false
@@ -308,6 +313,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
 
     override fun dispose() {
         disposed = true
+        consultants.forEach(IdeConsultant::stop)
         active = false
         removeConnectionListener()
         cancelPolls()
@@ -784,8 +790,45 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     override fun loadConsult(done: (String, ConsultState) -> Unit) =
         askProject({ api, id -> ConsultState(api.consult(id)) }, { ConsultState(error = it) }, done)
 
-    override fun askConsult(projectId: String, question: String, done: (String?) -> Unit) =
-        changeRoadmap(projectId, { api, id -> api.askConsult(id, question) }, done)
+    override fun askConsult(projectId: String, question: String, agent: IdeAgent?, done: (String?) -> Unit) =
+        changeRoadmap(projectId, { api, id ->
+            val talk = api.askConsult(id, question, agent?.id).talk
+            val asked = talk.lastOrNull()
+            // an older server does not know agents: the Collective itself answers then
+            if (agent != null && asked?.agent == agent.id) consultAgent(api, id, agent, asked, talk.dropLast(1))
+        }, done)
+
+    /** The agent works on a thread of its own; its answer or its failure always goes to the server. */
+    private fun consultAgent(api: CollectiveApi, id: String, agent: IdeAgent, asked: ConsultTurn, earlier: List<ConsultTurn>) {
+        val c = IdeConsultant(agent, Path.of(project.basePath ?: return))
+        consultants.add(c)
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                if (disposed) c.stop()
+                val (answer, error) = try {
+                    c.ask(asked.question, earlier) to null
+                } catch (e: Exception) {
+                    null to (e.message ?: e.javaClass.simpleName)
+                }
+                api.answerConsult(id, asked.id, answer?.text, error, answer?.steps.orEmpty(), c.commit)
+            } catch (e: CollectiveApiException) {
+                // the server stops waiting after a while and says that there was no answer
+                Logger.getInstance(CollectivePanel::class.java).info("the answer of the IDE agent was not accepted: ${e.status}")
+            } finally {
+                consultants.remove(c)
+            }
+        }
+    }
+
+    override fun consultAgents(projectId: String, done: (List<IdeAgent>) -> Unit) {
+        val bound = (ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound)?.project?.takeIf { it.id == projectId }
+        val base = project.basePath
+        if (bound == null || base == null) return done(emptyList())
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val agents = if (ProjectMatch.match(base, listOf(bound)) == null) emptyList() else IdeAgents.find()
+            ui { done(agents) }
+        }
+    }
 
     private fun <T> askProject(load: (CollectiveApi, String) -> T, failed: (String) -> T, done: (String, T) -> Unit) {
         val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return

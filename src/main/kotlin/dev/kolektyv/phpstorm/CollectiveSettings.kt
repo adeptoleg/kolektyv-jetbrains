@@ -23,6 +23,8 @@ class CollectiveSettings : PersistentStateComponent<CollectiveSettings.State> {
         var language: String = I18n.AUTO
         /** What the tab «Planning» shows of the plan: an id of [RoadmapFilter]. */
         var planFilter: String = RoadmapFilter.ALL.id
+        /** Who answers in the tab «Consultant»: an [IdeAgent.id], or empty — the Collective. */
+        var consultant: String = ""
     }
 
     private var state = State()
@@ -55,6 +57,12 @@ class CollectiveSettings : PersistentStateComponent<CollectiveSettings.State> {
         get() = RoadmapFilter.of(state.planFilter)
         set(value) {
             state.planFilter = value.id
+        }
+
+    var consultant: String
+        get() = state.consultant
+        set(value) {
+            state.consultant = value
         }
 
     companion object {
