@@ -32,6 +32,13 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         return true
     }
 
+    private val approvals = mutableListOf<String>()
+
+    override fun approve(question: String, text: String): Boolean {
+        approvals += text
+        return true
+    }
+
     override fun error(text: String) {
         errors += text
     }
@@ -360,9 +367,15 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertEquals("the draft and the proposal wait", 2, titles.last())
         p.pick("Злито #5")
         press(p, "Схвалити")
-        assertTrue(pages.single().text, "− в роботі\n+ зроблено" in pages.single().text && "чому" in pages.single().text)
+        assertTrue(approvals.single(), "− в роботі\n+ зроблено" in approvals.single() && "чому" in approvals.single())
         val body = sent()
         assertTrue(body, "/projects/p1/roadmap/proposals/pr1/decision" in body && "\"decision\":\"approve\"" in body && "\"version\":21" in body)
+
+        actions.last()(null)
+        answers.last()("p1", RoadmapState(withDraft.map!!.copy(proposals = listOf(offer(null).copy(changes = listOf(ProposedChange("remove", "Зайвий пункт", emptyList(), emptyList(), emptyList())))))))
+        p.pick("Зайвий пункт")
+        press(p, "Відхилити")
+        assertTrue("a line of a change is about its proposal, not about the draft", "/roadmap/proposals/pr1/decision" in sent())
 
         actions.last()(null)
         answers.last()("p1", RoadmapState(ready.map!!.copy(proposals = listOf(offer("пункту вже немає")))))
@@ -370,6 +383,22 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertFalse("Схвалити" in p.shownButtons())
         press(p, "Відхилити")
         assertTrue("\"decision\":\"reject\"" in sent())
+    }
+
+    /** Review of #26: the last change of a long proposal can be read while the question is open. */
+    fun testTheDialogOfAnApprovalScrollsToItsEnd() {
+        val text = (1..300).joinToString("\n") { "рядок $it" }
+        val d = ApproveDialog(project, "Схвалити?", text)
+        try {
+            val panel = d.createCenterPanel()
+            panel.setSize(720, 520)
+            repeat(3) { com.intellij.util.ui.UIUtil.uiTraverser(panel).forEach { it.doLayout() } }
+            val scroll = com.intellij.util.ui.UIUtil.findComponentOfType(panel, com.intellij.ui.components.JBScrollPane::class.java)!!
+            assertTrue("the text is longer than the window", scroll.viewport.view.height > scroll.viewport.height)
+            assertEquals(text, (scroll.viewport.view as javax.swing.JTextArea).text)
+        } finally {
+            com.intellij.openapi.util.Disposer.dispose(d.disposable)
+        }
     }
 
     fun testTheFilterShowsTheItemThatSomebodyWorksOnNow() {

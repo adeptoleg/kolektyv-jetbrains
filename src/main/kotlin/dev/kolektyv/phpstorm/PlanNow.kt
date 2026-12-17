@@ -72,7 +72,7 @@ object PlanNowRules {
         I18n.message("roadmap.proposals"), all.size.toString(), kind = SideNode.Kind.GROUP, key = "proposals", tone = Tone.WAIT, children = all.map { p ->
             SideNode(
                 line(p.why), p.error?.let { I18n.message("roadmap.stale", line(it)) } ?: line(p.by), RoadmapTarget.Offer(p),
-                p.changes.mapIndexed { i, c -> SideNode(line(c.title), op(c.op), key = "change:$i") },
+                p.changes.mapIndexed { i, c -> SideNode(line(c.title), op(c.op), RoadmapTarget.Offer(p), key = "change:$i") },
                 key = p.id, tone = if (p.error == null) Tone.WAIT else Tone.FAIL,
             )
         },
@@ -91,15 +91,20 @@ object PlanNowRules {
         return if (one.length > LINE) one.take(LINE).trimEnd() + "…" else one
     }
 
-    /** Everything that the approval puts into the plan: the fields, the notes for the history and what changed meanwhile. */
-    fun page(p: PlanProposal): Page = Page(line(p.why), buildString {
-        append(MarkdownText.fenced(p.by + "\n\n" + p.why + (p.error?.let { "\n\n" + I18n.message("roadmap.stale", it) } ?: "")))
-        p.changes.forEachIndexed { i, c ->
-            append("\n## ${i + 1}. ${op(c.op)}\n\n").append(MarkdownText.fenced((listOf(c.title) + c.fields.map(::field) +
-                listOfNotNull(c.notes.takeIf { it.isNotEmpty() }?.let { label("note") + ":\n" + it.joinToString("\n") },
-                    c.moved.takeIf { it.isNotEmpty() }?.let { I18n.message("roadmap.moved", it.joinToString(", ", transform = ::label)) })).joinToString("\n\n")))
+    /** Everything that the approval puts into the plan, as headings with their text: the fields, the notes for the history and what changed meanwhile. */
+    private fun parts(p: PlanProposal): List<Pair<String?, String>> =
+        listOf(null to p.by + "\n\n" + p.why + (p.error?.let { "\n\n" + I18n.message("roadmap.stale", it) } ?: "")) + p.changes.mapIndexed { i, c ->
+            "${i + 1}. ${op(c.op)}" to (listOf(c.title) + c.fields.map(::field) + listOfNotNull(
+                c.notes.takeIf { it.isNotEmpty() }?.let { label("note") + ":\n" + it.joinToString("\n") },
+                c.moved.takeIf { it.isNotEmpty() }?.let { I18n.message("roadmap.moved", it.joinToString(", ", transform = ::label)) },
+            )).joinToString("\n\n")
         }
-    })
+
+    fun page(p: PlanProposal): Page =
+        Page(line(p.why), parts(p).joinToString("\n") { (head, text) -> (head?.let { "## $it\n\n" } ?: "") + MarkdownText.fenced(text) })
+
+    /** The same as plain text for the dialog of the approval. */
+    fun text(p: PlanProposal): String = MarkdownText.visible(parts(p).joinToString("\n\n\n") { (head, text) -> listOfNotNull(head, text).joinToString("\n\n") })
 
     private fun field(f: ProposedField): String {
         fun side(sign: String, text: String) = (if (f.field == "status") RoadmapRules.status(text) else text).lines().joinToString("\n") { "$sign $it" }

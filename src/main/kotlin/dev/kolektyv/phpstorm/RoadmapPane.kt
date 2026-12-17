@@ -57,6 +57,9 @@ interface RoadmapDialogs {
 
     fun confirm(text: String, title: String): Boolean
 
+    /** [question] under the whole [text], which the user can scroll to its end before the answer. */
+    fun approve(question: String, text: String): Boolean
+
     fun error(text: String)
 
     fun page(page: Page)
@@ -73,6 +76,8 @@ private class IdeRoadmapDialogs(private val project: Project) : RoadmapDialogs {
 
     override fun confirm(text: String, title: String) =
         Messages.showOkCancelDialog(project, DialogText.plain(text), title, Messages.getOkButton(), Messages.getCancelButton(), null) == Messages.OK
+
+    override fun approve(question: String, text: String) = ApproveDialog(project, question, text).showAndGet()
 
     override fun error(text: String) = Messages.showErrorDialog(project, DialogText.plain(text), I18n.message("product.name"))
 
@@ -342,13 +347,12 @@ class RoadmapPane(
         if (dialogs.confirm(text, I18n.message("roadmap.draft", d.version))) act(from, { api, id -> api.decideRoadmap(id, d.id, decision) })
     }
 
-    /** An approval changes the plan at once: the whole proposal opens before the question. */
+    /** An approval changes the plan at once: the question stands with the whole proposal. */
     private fun decide(p: PlanProposal, approved: Boolean) {
         val from = seen() ?: return
         val why = PlanNowRules.line(p.why)
         val note = if (approved) {
-            dialogs.page(PlanNowRules.page(p))
-            if (!dialogs.confirm(I18n.message("roadmap.confirm_proposal", why), I18n.message("roadmap.proposals"))) return
+            if (!dialogs.approve(I18n.message("roadmap.confirm_proposal", why), PlanNowRules.text(p))) return
             ""
         } else {
             dialogs.reason(I18n.message("roadmap.reject_proposal", why), I18n.message("roadmap.proposals"), true) ?: return
@@ -428,6 +432,31 @@ class RoadmapPane(
         const val TYPING_MS = 300
         /** The server takes no longer one. */
         const val MAX_QUERY = 300
+    }
+}
+
+/** The whole proposal, which scrolls, and the decision about it. */
+internal class ApproveDialog(project: Project, private val question: String, private val text: String) : DialogWrapper(project, true) {
+    init {
+        title = I18n.message("roadmap.proposals")
+        setOKButtonText(I18n.message("knowledge.promote"))
+        init()
+    }
+
+    public override fun createCenterPanel(): JComponent = JPanel(BorderLayout(0, JBUI.scale(8))).apply {
+        add(JBScrollPane(JBTextArea(text).apply {
+            isEditable = false
+            lineWrap = true
+            wrapStyleWord = true
+            caretPosition = 0
+        }), BorderLayout.CENTER)
+        add(JBTextArea(question).apply {
+            isEditable = false
+            isOpaque = false
+            lineWrap = true
+            wrapStyleWord = true
+        }, BorderLayout.SOUTH)
+        preferredSize = JBUI.size(720, 520)
     }
 }
 
