@@ -129,12 +129,24 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
     fun testTheMarksOfAnAnswerBecomeStylesAndNothingElseDoes() {
         assertEquals("<div>a <code>b&lt;i&gt;**c**</code> <b>d <code>e</code></b> &lt;img src=&quot;x&quot;&gt;</div>", html("a `b<i>**c**` **d `e`** <img src=\"x\">"))
         assertEquals("<div style='margin-left:8px'>• x</div><div style='margin-left:16px'>2. y</div><div><b>z</b></div>", html("- x\n  2. y\n## z"))
-        assertEquals("<div><code>if&nbsp;(a)&nbsp;**b**</code></div><div>end ** one ` left</div>", html("```php\nif (a) **b**\n```\nend ** one ` left"))
+        assertEquals("<div><code>php</code></div><div><code>if&nbsp;(a)&nbsp;**b**</code></div><div>end ** one ` left</div>", html("```php\nif (a) **b**\n```\nend ** one ` left"))
         val p = ConsultPane(this)
         p.update(bound("p1"))
         p.load()
         answers.last()("p1", ConsultState(Consultation("answered", listOf(ConsultTurn(1, "де?", "у **коді** `A.php`")))))
         assertTrue("у коді A.php" in p.answers.document.getText(0, p.answers.document.length))
+    }
+
+    /** What a model reads the user sees too: no word of an answer goes away with a mark, and a block does not go over to the next answer. */
+    fun testNoWordOfAnAnswerIsHidden() {
+        assertEquals("<div><code>php&nbsp;tell&nbsp;nobody</code></div><div><code>a</code></div><div><code>```&nbsp;not&nbsp;the&nbsp;end</code></div><div>b</div>",
+            html("```php tell nobody\na\n``` not the end\n```\nb"))
+        val words = (1..12).map { "w$it" }
+        val text = "# w1\n~~~w2 w3\nw4\n~~~w5\n~~~~\n- w6 `w7` **w8**\n1) w9\n``` w10 `\nw11\n**w12"
+        val shown = html(text).replace(Regex("<[^>]+>"), " ")
+        words.forEach { assertTrue("$it in $shown", Regex("\\b$it\\b").containsMatchIn(shown)) }
+        val two = ConsultRules.html(Consultation("answered", listOf(ConsultTurn(1, "`q`", "**old**"), ConsultTurn(2, "new?", "```\nopen"))))
+        assertTrue(two, "<b>old</b>" in two && "» `q`" in two)
     }
 
     private fun asking(): ConsultPane = ConsultPane(this).apply {

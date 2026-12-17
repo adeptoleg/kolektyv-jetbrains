@@ -54,20 +54,28 @@ object ConsultRules {
     fun mayAsk(text: String): Boolean = text.trim().length in 1..MAX_LENGTH
 
     /** The newest question first. Hidden characters are made visible; [AnswerHtml] shows the marks of Markdown as styles. */
-    fun transcript(c: Consultation): String = c.talk.asReversed().mapIndexed { i, t ->
+    fun transcript(c: Consultation): String = turns(c).joinToString(SEPARATOR) { (question, answer) -> question + "\n\n" + answer }
+
+    /** [transcript] for the pane. Each answer is its own text: a block that it does not close ends with it. The question has no marks. */
+    fun html(c: Consultation): String = turns(c).joinToString(AnswerHtml.plain(SEPARATOR)) { (question, answer) -> AnswerHtml.plain(question + "\n") + AnswerHtml.of(answer) }
+
+    private fun turns(c: Consultation): List<Pair<String, String>> = c.talk.asReversed().mapIndexed { i, t ->
         val answer = t.answer ?: I18n.message(if (i == 0 && c.working) "consult.working" else "consult.failed")
-        "» " + MarkdownText.visible(t.question) + (t.agent?.let { "  [IDE: ${MarkdownText.visible(it)}]" } ?: "") + "\n\n" + MarkdownText.visible(answer)
-    }.joinToString("\n\n────────\n\n")
+        "» " + MarkdownText.visible(t.question) + (t.agent?.let { "  [IDE: ${MarkdownText.visible(it)}]" } ?: "") to MarkdownText.visible(answer)
+    }
+
+    private const val SEPARATOR = "\n\n────────\n\n"
 }
 
 /**
  * Pure: a text of a model as HTML for a Swing pane. Every character is escaped first, then only these marks become tags:
- * a fenced block, `code`, **bold**, a heading and a list item. No links and no images: the text cannot load or open anything.
+ * a fenced block, `code`, **bold**, a heading and a list item. Only the marks go away, never a word: the user sees all that
+ * a model reads. No links and no images: the text cannot load or open anything.
  */
 object AnswerHtml {
     /** The style sheet of the IDE does not always give the code its own font. */
     private const val CODE = "<code style='font-family:monospaced'>"
-    private val FENCE = Regex("^\\s*(`{3,}|~{3,}).*$")
+    private val FENCE = Regex("^\\s*(`{3,}|~{3,})(.*)$")
     private val ITEM = Regex("^(\\s*)(?:[-*•]|(\\d+[.)]))\\s+(.*)$")
     private val HEADING = Regex("^#{1,6}\\s+(.*)$")
     private val MARKS = Regex("`([^`]+)`|\\*\\*(.+?)\\*\\*")
@@ -75,16 +83,23 @@ object AnswerHtml {
     fun of(text: String): String = buildString {
         var fence: String? = null
         text.lines().forEach { l ->
-            val mark = FENCE.find(l)?.groupValues?.get(1)
+            val (mark, rest) = FENCE.find(l)?.destructured?.let { (m, r) -> m to r.trim() } ?: (null to "")
             val open = fence
             when {
-                open != null && mark != null && mark.startsWith(open) -> fence = null
-                open != null -> append("<div>" + CODE).append(escape(l).replace(" ", "&nbsp;").ifEmpty { "&nbsp;" }).append("</code></div>")
-                mark != null -> fence = mark
+                open != null && mark != null && rest.isEmpty() && mark.startsWith(open) -> fence = null
+                open != null -> append(code(l))
+                mark != null -> {
+                    fence = mark
+                    if (rest.isNotEmpty()) append(code(rest))
+                }
                 else -> append(line(l))
             }
         }
     }
+
+    fun plain(text: String): String = text.lines().joinToString("") { "<div>" + escape(it).ifBlank { "&nbsp;" } + "</div>" }
+
+    private fun code(l: String): String = "<div>" + CODE + escape(l).replace(" ", "&nbsp;").ifEmpty { "&nbsp;" } + "</code></div>"
 
     private fun line(l: String): String {
         HEADING.find(l)?.let { return "<div><b>${inline(it.groupValues[1])}</b></div>" }
@@ -294,7 +309,7 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
         // the same text is not set again: the selection and the scroll position stay
         if (transcript != text) {
             transcript = text
-            answers.text = "<html><body>" + AnswerHtml.of(text) + "</body></html>"
+            answers.text = "<html><body>" + state.talk?.let(ConsultRules::html).orEmpty() + "</body></html>"
             answers.caretPosition = 0
         }
         buttons()
