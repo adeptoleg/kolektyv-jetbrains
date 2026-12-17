@@ -2,6 +2,7 @@ package dev.kolektyv.phpstorm
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
@@ -790,27 +791,27 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     override fun loadConsult(done: (String, ConsultState) -> Unit) =
         askProject({ api, id -> ConsultState(api.consult(id)) }, { ConsultState(error = it) }, done)
 
-    override fun askConsult(projectId: String, question: String, agent: IdeAgent?, done: (String?) -> Unit) =
+    override fun askConsult(projectId: String, question: String, agent: IdeAgent?, shown: List<ConsultTurn>, done: (String?) -> Unit) =
         changeRoadmap(projectId, { api, id ->
-            val talk = api.askConsult(id, question, agent?.id).talk
-            val asked = talk.lastOrNull()
-            // an older server does not know agents: the Collective itself answers then
-            if (agent != null && asked?.agent == agent.id) consultAgent(api, id, agent, asked, talk.dropLast(1))
+            val asked = api.askConsult(id, question, agent?.id).talk.lastOrNull()
+            // an older server does not know agents: the Collective itself answers then. The agent gets what the user typed and
+            // the talk that the user saw, never a text that only the answer of the server has
+            if (agent != null && asked?.agent == agent.id && asked.question == question) consultAgent(api, id, agent, asked.id, question, shown)
         }, done)
 
     /** The agent works on a thread of its own; its answer or its failure always goes to the server. */
-    private fun consultAgent(api: CollectiveApi, id: String, agent: IdeAgent, asked: ConsultTurn, earlier: List<ConsultTurn>) {
+    private fun consultAgent(api: CollectiveApi, id: String, agent: IdeAgent, asked: Long, question: String, earlier: List<ConsultTurn>) {
         val c = IdeConsultant(agent, Path.of(project.basePath ?: return))
         consultants.add(c)
         ApplicationManager.getApplication().executeOnPooledThread {
             try {
                 if (disposed) c.stop()
                 val (answer, error) = try {
-                    c.ask(asked.question, earlier) to null
+                    c.ask(question, earlier) to null
                 } catch (e: Exception) {
                     null to (e.message ?: e.javaClass.simpleName)
                 }
-                api.answerConsult(id, asked.id, answer?.text, error, answer?.steps.orEmpty(), c.commit)
+                api.answerConsult(id, asked, answer?.text, error, answer?.steps.orEmpty(), c.commit)
             } catch (e: CollectiveApiException) {
                 // the server stops waiting after a while and says that there was no answer
                 Logger.getInstance(CollectivePanel::class.java).info("the answer of the IDE agent was not accepted: ${e.status}")
@@ -825,7 +826,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         val base = project.basePath
         if (bound == null || base == null) return done(emptyList())
         ApplicationManager.getApplication().executeOnPooledThread {
-            val agents = if (ProjectMatch.match(base, listOf(bound)) == null) emptyList() else IdeAgents.find()
+            val agents = if (!TrustedProjects.isProjectTrusted(project) || ProjectMatch.match(base, listOf(bound)) == null) emptyList() else IdeAgents.find()
             ui { done(agents) }
         }
     }

@@ -62,8 +62,8 @@ interface ConsultHost {
     /** [done] gets the project id of the answer. */
     fun loadConsult(done: (String, ConsultState) -> Unit)
 
-    /** One question about the project [projectId] to the Collective or to [agent]; [done] comes when the server has it: the failure, or null. */
-    fun askConsult(projectId: String, question: String, agent: IdeAgent?, done: (String?) -> Unit)
+    /** One question about the project [projectId] to the Collective or to [agent]; [shown] — the talk that the user sees. [done] comes when the server has it: the failure, or null. */
+    fun askConsult(projectId: String, question: String, agent: IdeAgent?, shown: List<ConsultTurn>, done: (String?) -> Unit)
 
     /** The agents of the IDE that can read the code of the project [projectId]: none when the folder of the IDE is not its repository. */
     fun consultAgents(projectId: String, done: (List<IdeAgent>) -> Unit)
@@ -183,7 +183,7 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
         sending = true
         refusal = null
         render()
-        panel.askConsult(id, text.trim(), who.selectedItem as? IdeAgent) { failure ->
+        panel.askConsult(id, text.trim(), who.selectedItem as? IdeAgent, state.talk?.talk.orEmpty()) { failure ->
             // the answer about another project (the user changed it meanwhile) does not touch this one
             if (projectId == id) {
                 sending = false

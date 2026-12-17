@@ -19,7 +19,7 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
         agents += done
     }
 
-    override fun askConsult(projectId: String, question: String, agent: IdeAgent?, done: (String?) -> Unit) {
+    override fun askConsult(projectId: String, question: String, agent: IdeAgent?, shown: List<ConsultTurn>, done: (String?) -> Unit) {
         asked += agent?.id
         sent += projectId to question
         results += done

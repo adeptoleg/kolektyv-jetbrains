@@ -29,8 +29,9 @@ class IdeAgentException(message: String) : Exception(message)
 /**
  * The agents in the folder of the IDE. Only the ones with a checked way to read without changes are offered:
  * - Claude: its session gets only the tools Read, Glob and Grep, without the settings, hooks and MCP servers of the user;
- * - Codex: the sandbox mode `read-only` and an own settings folder. In the folder of the user it would start every MCP server
- *   and plugin of the user, and those can change things in spite of the sandbox.
+ * - Codex: an own settings folder with a permission profile: its commands see only the copy of the repository, without network.
+ *   In the folder of the user it would start every MCP server and plugin of the user (they change things in spite of the
+ *   sandbox), and its own mode `read-only` still reads the whole disk.
  */
 object IdeAgents {
     private val KNOWN = mapOf("claude-acp" to ("Claude" to "claude-agent-acp"), "codex-acp" to ("Codex" to "codex-acp"))
@@ -186,11 +187,25 @@ object AgentRules {
             "tools" to listOf("Read", "Glob", "Grep"), "settingSources" to emptyList<String>(), "persistSession" to false))))
     }
 
-    fun mode(agent: String): String = if (agent == "codex-acp") "read-only" else "default"
+    fun mode(agent: String): String = if (agent == "codex-acp") "permission-profile:consult" else "default"
 
-    fun environment(agent: String, home: Path): Map<String, String> =
-        if (agent != "codex-acp") emptyMap()
-        else mapOf("CODEX_HOME" to home.toString(), "CODEX_CONFIG" to """{"features":{"apps":false,"plugins":false},"web_search":"disabled"}""")
+    /** `config.toml` of Codex: reading only the working folder, the system minimum and [own] — the program of Codex itself. */
+    fun codexConfig(own: Path): String = """
+        approval_policy = "never"
+        default_permissions = "consult"
+        web_search = "disabled"
+        [features]
+        apps = false
+        plugins = false
+        [shell_environment_policy]
+        inherit = "core"
+        [permissions.consult.filesystem]
+        ":minimal" = "read"
+        ":project_roots" = "read"
+        "${own.toString().replace("\\", "\\\\").replace("\"", "\\\"")}" = "read"
+        [permissions.consult.network]
+        enabled = false
+    """.trimIndent()
 
     /** The task of the agent. Earlier answers and the question are data, as in the prompt of the Collective's own consultant. */
     fun prompt(question: String, earlier: List<ConsultTurn>, commit: String): String = buildString {
@@ -223,8 +238,11 @@ class IdeConsultant(private val agent: IdeAgent, private val base: Path) {
             val head = copy(tmp, repo)
             commit = head
             val builder = ProcessBuilder(agent.command).directory(repo.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
-            builder.environment().putAll(AgentRules.environment(agent.id, tmp.resolve("home")))
-            if (agent.id == "codex-acp") codexHome(tmp.resolve("home"))
+            if (agent.id == "codex-acp") {
+                val home = tmp.resolve("home")
+                codexHome(home)
+                builder.environment().apply { remove("CODEX_CONFIG"); put("CODEX_HOME", home.toString()) }
+            }
             val p = try {
                 builder.start()
             } catch (e: IOException) {
@@ -269,6 +287,10 @@ class IdeConsultant(private val agent: IdeAgent, private val base: Path) {
     /** The sign-in stays one: a link to the file of the user, so a renewed token is renewed for both. */
     private fun codexHome(home: Path) {
         Files.createDirectory(home)
+        // …/node_modules/@agentclientprotocol/codex-acp/dist/index.js → …/node_modules/@openai
+        val modules = generateSequence(Path.of(agent.command.last())) { it.parent }.firstOrNull { it.fileName?.toString() == "node_modules" }
+            ?: throw IdeAgentException(I18n.message("consult.agent_unsafe"))
+        Files.writeString(home.resolve("config.toml"), AgentRules.codexConfig(modules.resolve("@openai")))
         val own = System.getenv("CODEX_HOME")?.takeIf { it.isNotBlank() }?.let(Path::of) ?: Path.of(System.getProperty("user.home"), ".codex")
         val auth = own.resolve("auth.json")
         if (!Files.isRegularFile(auth)) return   // the sign-in can be in the environment; else the agent says so
@@ -284,16 +306,30 @@ class IdeConsultant(private val agent: IdeAgent, private val base: Path) {
         val top = Path.of(git(base, tmp, "rev-parse", "--show-toplevel"))
         val head = git(top, tmp, "rev-parse", "HEAD")
         git(top, tmp, "read-tree", head)
+        // the settings of a repository can name programs that convert files (`filter.*`): none of them runs here
+        val filters = git(top, tmp, "config", "--name-only", "--list").lines().filter { it.startsWith("filter.") }.map { it.substringBeforeLast('.') }.distinct()
+        for (f in filters) {
+            for (k in listOf("smudge", "clean", "process")) settings["$f.$k"] = ""
+            settings["$f.required"] = "false"
+        }
         git(top, tmp, "checkout-index", "--all", "--force", "--prefix=$repo${File.separator}")
         return head
     }
 
+    private val settings = linkedMapOf("core.hooksPath" to "/dev/null", "core.fsmonitor" to "false", "core.symlinks" to "false")
+
     private fun git(dir: Path, tmp: Path, vararg args: String): String {
         val log = tmp.resolve("git.txt").toFile()
         val p = try {
-            ProcessBuilder(listOf("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.symlinks=false") + args)
+            ProcessBuilder(listOf("git") + args)
                 .directory(dir.toFile()).redirectErrorStream(true).redirectOutput(log)
-                .apply { environment()["GIT_INDEX_FILE"] = tmp.resolve("index").toString() }.start()
+                .apply {
+                    val env = environment()
+                    env["GIT_INDEX_FILE"] = tmp.resolve("index").toString()
+                    env["GIT_NO_LAZY_FETCH"] = "1"   // a missing object is not fetched: that would start a program of the remote
+                    env["GIT_CONFIG_COUNT"] = settings.size.toString()
+                    settings.entries.forEachIndexed { i, (k, v) -> env["GIT_CONFIG_KEY_$i"] = k; env["GIT_CONFIG_VALUE_$i"] = v }
+                }.start()
         } catch (e: IOException) {
             throw IdeAgentException(I18n.message("consult.agent_git", e.message ?: ""))
         }

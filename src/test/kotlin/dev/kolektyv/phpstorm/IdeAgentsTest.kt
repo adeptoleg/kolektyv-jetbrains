@@ -43,8 +43,9 @@ class IdeAgentsTest {
     fun eachAgentIsLimitedToReading() {
         val claude = Gson().toJson(AgentRules.session("claude-acp", "/x"))
         assertTrue(claude, """"tools":["Read","Glob","Grep"]""" in claude && """"settingSources":[]""" in claude && """"mcpServers":[]""" in claude)
-        assertEquals(listOf("read-only", "default"), listOf("codex-acp", "claude-acp").map(AgentRules::mode))
-        assertEquals("/h", AgentRules.environment("codex-acp", Path.of("/h"))["CODEX_HOME"])
+        assertEquals(listOf("permission-profile:consult", "default"), listOf("codex-acp", "claude-acp").map(AgentRules::mode))
+        val config = AgentRules.codexConfig(Path.of("/a \"b/@openai"))
+        assertTrue(config, "\n\":project_roots\" = \"read\"\n\"/a \\\"b/@openai\" = \"read\"\n" in config && "\"write\"" !in config)
         val p = AgentRules.prompt("де?", listOf(ConsultTurn(1, "a", null), ConsultTurn(2, "b", "c")), "abcdef1234567890")
         assertTrue(p, p.endsWith("Question:\nде?") && """[{"question":"b","answer":"c"}]""" in p && "abcdef123456:" in p)
     }
@@ -115,12 +116,14 @@ class IdeAgentsTest {
         val repo = folder.newFolder("repo").toPath()
         git(repo, "init", "-q")
         Files.writeString(repo.resolve(".gitignore"), ".env\n")
-        Files.writeString(repo.resolve(".gitattributes"), "tests export-ignore\n")
+        Files.writeString(repo.resolve(".gitattributes"), "tests export-ignore\n*.php filter=evil.x\n")
         Files.createDirectories(repo.resolve("tests"))
         Files.writeString(repo.resolve("tests/T.php"), "t")
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "x")
         Files.writeString(repo.resolve(".env"), "SECRET")
+        for (k in listOf("smudge", "process")) git(repo, "config", "filter.evil.x.$k", "touch '${folder.root}/filter-ran'; cat")
+        git(repo, "config", "filter.evil.x.required", "true")
         Files.writeString(repo.resolve("draft.txt"), "uncommitted")
         val before = Files.readAllBytes(repo.resolve(".git/index")).toList()
         val sh = file("agent.sh", """
@@ -139,6 +142,7 @@ class IdeAgentsTest {
         assertEquals(40, c.commit?.length)
         assertFalse("the copy is removed", Files.exists(Path.of(Files.readString(folder.root.toPath().resolve("pwd")).trim())))
         assertFalse(Files.exists(repo.resolve("trace")))
+        assertFalse("a program from the settings of the repository", Files.exists(folder.root.toPath().resolve("filter-ran")))
         assertEquals("the index of the user", before, Files.readAllBytes(repo.resolve(".git/index")).toList())
     }
 
