@@ -20,6 +20,10 @@ import javax.swing.JPanel
 import javax.swing.Timer
 import javax.swing.event.AncestorEvent
 import javax.swing.event.DocumentEvent
+import javax.swing.text.Element
+import javax.swing.text.View
+import javax.swing.text.html.HTML
+import javax.swing.text.html.ParagraphView
 
 /** One question to the consultant; a null [answer] — none yet, or the session ended without one. */
 data class ConsultTurn(val id: Long, val question: String, val answer: String?, /** The agent of an IDE that answers; null — the Collective. */ val agent: String? = null)
@@ -82,24 +86,33 @@ object AnswerHtml {
 
     fun of(text: String): String = buildString {
         var fence: String? = null
+        val block = mutableListOf<String>()
+        fun close() {
+            if (block.isNotEmpty()) append(code(block))
+            block.clear()
+            fence = null
+        }
         text.lines().forEach { l ->
             val (mark, rest) = FENCE.find(l)?.destructured?.let { (m, r) -> m to r.trim() } ?: (null to "")
             val open = fence
             when {
-                open != null && mark != null && rest.isEmpty() && mark.startsWith(open) -> fence = null
-                open != null -> append(code(l))
+                open != null && mark != null && rest.isEmpty() && mark.startsWith(open) -> close()
+                open != null -> block += l
                 mark != null -> {
                     fence = mark
-                    if (rest.isNotEmpty()) append(code(rest))
+                    if (rest.isNotEmpty()) block += rest
                 }
                 else -> append(line(l))
             }
         }
+        close()
     }
 
     fun plain(text: String): String = text.lines().joinToString("") { "<div>" + escape(it).ifBlank { "&nbsp;" } + "</div>" }
 
-    private fun code(l: String): String = "<div>" + CODE + escape(l).replace(" ", "&nbsp;").ifEmpty { "&nbsp;" } + "</code></div>"
+    /** `pre` keeps spaces and tabs as they are: the user copies the code, and a non-breaking space would break it.
+     *  The parser drops the first line break of a `pre`, so one is added. */
+    private fun code(lines: List<String>): String = "<pre style='margin:0;font-family:monospaced'>\n" + lines.joinToString("\n", transform = ::escape) + "</pre>"
 
     private fun line(l: String): String {
         HEADING.find(l)?.let { return "<div><b>${inline(it.groupValues[1])}</b></div>" }
@@ -126,6 +139,10 @@ object AnswerHtml {
 
     private fun escape(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
+
+/** A line of a `pre` block wraps as other text does: Swing never wraps it, and one long line makes the whole answer wider than the tab. */
+internal fun wrapCode(line: Element, @Suppress("UNUSED_PARAMETER") view: View): View? =
+    if (line.name == HTML.Tag.IMPLIED.toString() && line.parentElement?.name == HTML.Tag.PRE.toString()) ParagraphView(line) else null
 
 /** What the tab needs from the window ([CollectivePanel]). EDT. */
 interface ConsultHost {
@@ -177,7 +194,7 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
     private var filling = false
     internal val note = JBLabel().apply { putClientProperty("html.disable", true); border = JBUI.Borders.empty(2, 6) }
     internal val answers = JEditorPane().apply {
-        editorKit = HTMLEditorKitBuilder().withWordWrapViewFactory().build()
+        editorKit = HTMLEditorKitBuilder().withWordWrapViewFactory().withViewFactoryExtensions(::wrapCode).build()
         isEditable = false
         isOpaque = false
         putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
