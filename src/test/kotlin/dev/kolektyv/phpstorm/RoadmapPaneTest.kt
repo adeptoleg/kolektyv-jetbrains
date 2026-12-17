@@ -157,6 +157,22 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertTrue("an answer of the old project is dropped", p.filter.isEnabled)
     }
 
+    /** Review of #23: the plan changed while the first search was on its way. */
+    fun testAnAnswerAboutTheOldPlanIsDropped() {
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", ready)
+        p.query.text = "податки"
+        p.search()
+        p.load()
+        answers.last()("p1", next(22))
+        assertEquals("the new plan is searched", 2, searches.size)
+        searches[0].second("p1", RoadmapFound(setOf("pay")))
+        assertTrue("the old answer shows nothing", p.filter.isEnabled)
+        searches[1].second("p1", RoadmapFound(setOf("tax")))
+        assertEquals(listOf("План розвитку, редакція 22", "Ядро продажу", "Податки"), p.rows())
+    }
+
     fun testATaskIsStartedAndOpenedFromTheSameTab() {
         val p = pane()
         val tasks = PlanningState.Known(Planning(emptyList(), listOf(PlanningTask("t9", "Звіт", "draft", null))))

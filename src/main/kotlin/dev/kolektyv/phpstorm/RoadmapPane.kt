@@ -245,7 +245,8 @@ class RoadmapPane(
             if (of != id || projectId != id || request != asked) return@loadRoadmap
             val seen = state.map?.active?.version
             state = answer.after(state)
-            if (found.keys != null && seen != state.map?.active?.version) search()
+            // also while an answer is awaited: it is about the plan that was
+            if (query.text.isNotBlank() && seen != state.map?.active?.version) search()
             if (settling) {
                 settling = false
                 busy = false
