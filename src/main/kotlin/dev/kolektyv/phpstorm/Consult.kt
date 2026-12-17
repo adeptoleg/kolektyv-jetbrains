@@ -75,6 +75,10 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
     private var sending = false
     /** Only the newest request is shown. */
     private var asked = 0
+    /** Ticks since the request on its way; null — none. A slow server gets one request at a time, else no answer is ever the newest. */
+    private var loading: Int? = null
+    /** The server took a question, and no answer about the talk came since then: a failed request is repeated. */
+    private var awaiting = false
     private var refusal: String? = null
 
     internal val question = JBTextArea(3, 20).apply {
@@ -94,7 +98,7 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
         border = JBUI.Borders.empty(6)
     }
     /** Only while the consultant reads and the tab shows. */
-    private val timer = Timer(TICK_MS) { if (state.talk?.working == true) load() }
+    private val timer = Timer(TICK_MS) { tick() }
 
     init {
         add(JPanel(BorderLayout()).apply {
@@ -124,17 +128,31 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
             state = ConsultState()
             refusal = null
             sending = false
+            awaiting = false
+            loading = null
             asked++
             if (isShowing) load()
         }
         render()
     }
 
+    private fun waits() = awaiting || state.talk?.working == true
+
+    internal fun tick() {
+        if (!waits()) return
+        // the window drops an answer when the connection changes: after a while the request counts as lost
+        loading = loading?.plus(1)?.takeIf { it < LOST_TICKS }
+        if (loading == null) load()
+    }
+
     internal fun load() {
         val id = projectId ?: return
         val request = ++asked
+        loading = 0
         panel.loadConsult { of, answer ->
             if (of == id && projectId == id && request == asked) {
+                loading = null
+                if (answer.talk != null) awaiting = false
                 state = answer.after(state)
                 render()
             }
@@ -144,7 +162,7 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
     internal fun send() {
         val id = projectId ?: return
         val text = question.text
-        if (sending || state.talk?.working == true || !ConsultRules.mayAsk(text)) return
+        if (sending || waits() || !ConsultRules.mayAsk(text)) return
         sending = true
         refusal = null
         render()
@@ -153,7 +171,10 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
             if (projectId == id) {
                 sending = false
                 refusal = failure
-                if (failure == null && question.text == text) question.text = ""
+                if (failure == null) {
+                    awaiting = true
+                    if (question.text == text) question.text = ""
+                }
                 render()
                 load()
             }
@@ -161,7 +182,7 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
     }
 
     private fun buttons() {
-        ask.isEnabled = projectId != null && !sending && state.talk?.working != true && ConsultRules.mayAsk(question.text)
+        ask.isEnabled = projectId != null && !sending && !waits() && ConsultRules.mayAsk(question.text)
     }
 
     private fun render() {
@@ -183,5 +204,8 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
 
     private companion object {
         const val TICK_MS = 3_000
+
+        /** 30 seconds: twice the time limit of a request. */
+        const val LOST_TICKS = 10
     }
 }
