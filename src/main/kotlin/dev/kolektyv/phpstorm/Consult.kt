@@ -100,7 +100,8 @@ object AnswerHtml {
                 open != null -> block += l
                 mark != null -> {
                     fence = mark
-                    if (rest.isNotEmpty()) block += rest
+                    // the language or any other text of the fence line: seen, but no part of the code that the user copies
+                    if (rest.isNotEmpty()) append("<div><i>").append(escape(rest)).append("</i></div>")
                 }
                 else -> append(line(l))
             }

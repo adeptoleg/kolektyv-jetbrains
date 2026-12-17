@@ -129,7 +129,7 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
     fun testTheMarksOfAnAnswerBecomeStylesAndNothingElseDoes() {
         assertEquals("<div>a <code>b&lt;i&gt;**c**</code> <b>d <code>e</code></b> &lt;img src=&quot;x&quot;&gt;</div>", html("a `b<i>**c**` **d `e`** <img src=\"x\">"))
         assertEquals("<div style='margin-left:8px'>• x</div><div style='margin-left:16px'>2. y</div><div><b>z</b></div>", html("- x\n  2. y\n## z"))
-        assertEquals("<pre>php\nif (a) **b**</pre><div>end ** one ` left</div>", html("```php\nif (a) **b**\n```\nend ** one ` left"))
+        assertEquals("<div><i>php</i></div><pre>if (a) **b**</pre><div>end ** one ` left</div>", html("```php\nif (a) **b**\n```\nend ** one ` left"))
         val p = ConsultPane(this)
         p.update(bound("p1"))
         p.load()
@@ -146,12 +146,15 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
     /** The clipboard gets the code as the model wrote it: spaces, tabs and empty lines (Python, Makefile). */
     fun testCopiedCodeKeepsItsWhitespace() {
         val code = "\nif ready:\n    go(a,  b)\n\n\tmake <all>\n\tend"
-        val p = shown("до\n```\n$code\n```\nпісля")
-        p.answers.selectAll()
+        val p = shown("до\n```php\n$code\n```\nпісля")
+        // the block itself, as the user selects it: the language is not in it
+        val pre = javax.swing.text.ElementIterator(p.answers.document).let { i -> generateSequence { i.next() }.first { it.name == "pre" } }
+        p.answers.select(pre.startOffset, pre.endOffset)
         val clipboard = java.awt.datatransfer.Clipboard("test")
         p.answers.transferHandler.exportToClipboard(p.answers, clipboard, javax.swing.TransferHandler.COPY)
         val copied = clipboard.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as String
-        assertTrue(copied.replace("\t", "⇥").replace("\u00A0", "⍽"), "до\n$code\nпісля" in copied)
+        assertTrue(copied.replace("\t", "⇥").replace("\u00A0", "⍽"), copied.removeSuffix("\n") == code)
+        assertTrue("the language shows", "php" in p.answers.document.getText(0, p.answers.document.length))
     }
 
     /** A long line of code does not make the text around it wider than the tab. */
@@ -164,7 +167,7 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
 
     /** What a model reads the user sees too: no word of an answer goes away with a mark, and a block does not go over to the next answer. */
     fun testNoWordOfAnAnswerIsHidden() {
-        assertEquals("<pre>php tell nobody\na\n``` not the end</pre><div>b</div>",
+        assertEquals("<div><i>php tell nobody</i></div><pre>a\n``` not the end</pre><div>b</div>",
             html("```php tell nobody\na\n``` not the end\n```\nb"))
         val words = (1..12).map { "w$it" }
         val text = "# w1\n~~~w2 w3\nw4\n~~~w5\n~~~~\n- w6 `w7` **w8**\n1) w9\n``` w10 `\nw11\n**w12"
