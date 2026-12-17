@@ -2,6 +2,8 @@ package dev.kolektyv.phpstorm
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.Messages
@@ -20,6 +22,8 @@ import java.awt.Component
 import java.awt.FlowLayout
 import java.awt.KeyboardFocusManager
 import java.awt.Point
+import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledFuture
@@ -53,7 +57,7 @@ import javax.swing.text.html.HTMLDocument
  * Connection generation ([CollectiveConnection]): a change of the server URL or the token drops the whole panel
  * state ([resetConnection]) and every result or queued action made for the previous connection.
  */
-class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Disposable, RoadmapHost {
+class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Disposable, RoadmapHost, ConsultHost {
     private val poller = CollectivePoller.getInstance(project)
     private val cardExecutor = AppExecutorUtil.createBoundedScheduledExecutorService("Kolektyv poll", 1)
     private val feedExecutor = AppExecutorUtil.createBoundedScheduledExecutorService("Kolektyv feed", 1)
@@ -146,6 +150,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private var planningScope: Scope? = null
     /** The connection and the scope of the last planning answer that the window showed; written on the EDT. */
     @Volatile private var planningOf: Pair<Long, Scope?>? = null
+    /** The agents of the IDE that answer a question now: they stop with the window. */
+    private val consultants = CopyOnWriteArrayList<IdeConsultant>()
     /** EDT: the side tabs ([SideTabs]) get the data this panel loads. */
     var onSide: (SideState) -> Unit = {}
     private var appFound = false
@@ -308,6 +314,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
 
     override fun dispose() {
         disposed = true
+        consultants.forEach(IdeConsultant::stop)
         active = false
         removeConnectionListener()
         cancelPolls()
@@ -780,6 +787,49 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
 
     override fun searchRoadmap(query: String, done: (String, RoadmapFound) -> Unit) =
         askProject({ api, id -> RoadmapFound(api.searchRoadmap(id, query)) }, { RoadmapFound(error = it) }, done)
+
+    override fun loadConsult(done: (String, ConsultState) -> Unit) =
+        askProject({ api, id -> ConsultState(api.consult(id)) }, { ConsultState(error = it) }, done)
+
+    override fun askConsult(projectId: String, question: String, agent: IdeAgent?, shown: List<ConsultTurn>, done: (String?) -> Unit) =
+        changeRoadmap(projectId, { api, id ->
+            val asked = api.askConsult(id, question, agent?.id).talk.lastOrNull()
+            // an older server does not know agents: the Collective itself answers then. The agent gets what the user typed and
+            // the talk that the user saw, never a text that only the answer of the server has
+            if (agent != null && asked?.agent == agent.id && asked.question == question) consultAgent(api, id, agent, asked.id, question, shown)
+        }, done)
+
+    /** The agent works on a thread of its own; its answer or its failure always goes to the server. */
+    private fun consultAgent(api: CollectiveApi, id: String, agent: IdeAgent, asked: Long, question: String, earlier: List<ConsultTurn>) {
+        val c = IdeConsultant(agent, Path.of(project.basePath ?: return))
+        consultants.add(c)
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                if (disposed) c.stop()
+                val (answer, error) = try {
+                    c.ask(question, earlier) to null
+                } catch (e: Exception) {
+                    null to (e.message ?: e.javaClass.simpleName)
+                }
+                api.answerConsult(id, asked, answer?.text, error, answer?.steps.orEmpty(), c.commit)
+            } catch (e: CollectiveApiException) {
+                // the server stops waiting after a while and says that there was no answer
+                Logger.getInstance(CollectivePanel::class.java).info("the answer of the IDE agent was not accepted: ${e.status}")
+            } finally {
+                consultants.remove(c)
+            }
+        }
+    }
+
+    override fun consultAgents(projectId: String, done: (List<IdeAgent>) -> Unit) {
+        val bound = (ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound)?.project?.takeIf { it.id == projectId }
+        val base = project.basePath
+        if (bound == null || base == null) return done(emptyList())
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val agents = if (!TrustedProjects.isProjectTrusted(project) || ProjectMatch.match(base, listOf(bound)) == null) emptyList() else IdeAgents.find()
+            ui { done(agents) }
+        }
+    }
 
     private fun <T> askProject(load: (CollectiveApi, String) -> T, failed: (String) -> T, done: (String, T) -> Unit) {
         val scope = ProjectScopes.getInstance(project).current(uiConn) as? Scope.Bound ?: return

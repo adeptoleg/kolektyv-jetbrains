@@ -149,6 +149,25 @@ class CollectiveApi(
         post("/api/v1/projects/${seg(projectId)}/knowledge/$docId/decision", mapOf("decision" to decision), OK)
     }
 
+    /** `GET /api/v1/projects/{id}/consult`: the last questions to the consultant; 404 — an older server. */
+    fun consult(projectId: String): Consultation = ConsultJson.parse(get("/api/v1/projects/${seg(projectId)}/consult"))
+
+    /** `POST /api/v1/projects/{id}/consult`: one model session answers [question]; 409 — a rule (it still answers, the daily limit). */
+    fun askConsult(projectId: String, question: String, agent: String? = null): Consultation = ConsultJson.parse(
+        post("/api/v1/projects/${seg(projectId)}/consult", mapOf("question" to question) + (agent?.let { mapOf("agent" to it) } ?: emptyMap()), ACCEPTED),
+    )
+
+    /** `POST …/consult/{question}/answer`: what the agent of this IDE answered to [question], or why it did not ([error]). */
+    fun answerConsult(projectId: String, question: Long, answer: String?, error: String?, steps: List<String>, commit: String?) {
+        val body = buildMap<String, Any> {
+            answer?.let { put("answer", it.take(20_000)) }
+            error?.let { put("error", it.take(500).ifBlank { "?" }) }
+            put("steps", steps.takeLast(50).map { it.take(200) })
+            commit?.let { put("commit", it) }
+        }
+        post("/api/v1/projects/${seg(projectId)}/consult/$question/answer", body, OK)
+    }
+
     /** `GET /api/v1/tasks/{id}/roles`: who occupies each role of the task and from where. */
     fun roles(taskId: String): TaskRoles = RolesJson.parse(get("/api/v1/tasks/${seg(taskId)}/roles"))
 

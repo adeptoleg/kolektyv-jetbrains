@@ -300,7 +300,7 @@ class SideList<T : Any>(empty: String, private val onOpen: (T) -> Unit) : JPanel
 }
 
 /**
- * The tabs of the tool window: «Tasks» ([CollectivePanel]), «Planning» ([RoadmapPane]), «Lessons», «Documentation» (the files of the IDE
+ * The tabs of the tool window: «Tasks» ([CollectivePanel]), «Planning» ([RoadmapPane]), «Consultant» ([ConsultPane]), «Lessons», «Documentation» (the files of the IDE
  * project) and «Knowledge» (what the Collective knows about it); a number — how many wait for the user.
  */
 object SideTabs {
@@ -347,7 +347,9 @@ object SideTabs {
         val lessonsTab = factory.createContent(lessons, I18n.message("tab.lessons"), false)
         val docsTab = factory.createContent(pane(docs, update), I18n.message("tab.docs"), false)
         val knowledgeTab = factory.createContent(pane(knowledge, choose, describe), I18n.message("knowledge.open"), false)
-        listOf(tasksTab, planningTab, lessonsTab, docsTab, knowledgeTab).forEach {
+        val consult = ConsultPane(panel)
+        val consultTab = factory.createContent(consult, I18n.message("tab.consult"), false)
+        listOf(tasksTab, planningTab, consultTab, lessonsTab, docsTab, knowledgeTab).forEach {
             it.isCloseable = false
             toolWindow.contentManager.addContent(it)
         }
@@ -382,6 +384,7 @@ object SideTabs {
         panel.onSide = {
             state = it
             planning.update(it)
+            consult.update(it)
             if (it.projectId != structureOf) {
                 structureOf = it.projectId
                 structure = StructureState.Unknown
