@@ -25,8 +25,9 @@ repository and checks it itself. Decisions stay with you. This plugin brings the
       change and the usages of a symbol.</li>
 </ul>
 <p>The plugin needs Kolektyv running on your machine (the Kolektyv desktop app — one click «Connect») or a Kolektyv
-server of your own (URL and API token in <i>Settings → Tools → Kolektyv</i>). It talks only to that address; it sends
-no telemetry.</p>
+server of your own (URL and API token in <i>Settings → Tools → Kolektyv</i>). It talks only to that address and
+sends no telemetry. One exception, only when you choose it: your own Claude or Codex agent in «Consultant» sends your question and
+the code that it reads to its provider, under your account there.</p>
 <p>Interface in 32 European languages (Ukrainian, English, German, French, Spanish, Polish and others):
 automatic from the system language or chosen in the settings.</p>
 ]]></description>
