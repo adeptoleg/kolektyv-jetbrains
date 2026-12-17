@@ -45,6 +45,12 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         answers += done
     }
 
+    private val searches = mutableListOf<Pair<String, (String, RoadmapFound) -> Unit>>()
+
+    override fun searchRoadmap(query: String, done: (String, RoadmapFound) -> Unit) {
+        searches += query to done
+    }
+
     override fun changeRoadmap(projectId: String, call: (CollectiveApi, String) -> Unit, done: (String?) -> Unit) {
         actions += done
         calls += call
@@ -93,7 +99,7 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         answers.last()("p1", ready)
         assertEquals(listOf("Синхронізація", "Додати пункт"), p.shownButtons())
         p.pick("Оплата")
-        assertEquals(listOf("Синхронізація", "Додати пункт", "Змінити пункт", "Позначити: зроблено", "Нова задача", "Прибрати пункт"), p.shownButtons())
+        assertEquals(listOf("Синхронізація", "Додати пункт", "Змінити пункт", "Позначити: зроблено", "Нова задача", "Прибрати пункт", "Копіювати посилання"), p.shownButtons())
         p.pick("Ядро продажу")
         assertFalse("an item with parts is not removed", "Прибрати пункт" in p.shownButtons())
     }
@@ -119,6 +125,36 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         later.bind("p1")
         answers.last()("p1", ready)
         assertEquals(listOf("План розвитку, редакція 21", "Ядро продажу", "Оплата"), later.rows())
+    }
+
+    fun testASearchShowsTheNewestAnswerAndAnEmptyFieldThePlan() {
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", ready)
+        p.query.text = "опл"
+        p.search()
+        p.query.text = " податки "
+        p.search()
+        assertEquals(listOf("опл", "податки"), searches.map { it.first })
+        searches[1].second("p1", RoadmapFound(setOf("tax")))
+        searches[0].second("p1", RoadmapFound(setOf("pay")))
+        assertEquals("a late answer is dropped", listOf("План розвитку, редакція 21", "Ядро продажу", "Податки"), p.rows())
+        assertFalse(p.filter.isEnabled)
+        p.load()
+        answers.last()("p1", next(22))
+        assertEquals("a new plan is searched again", 3, searches.size)
+        searches[2].second("p1", RoadmapFound(error = "HTTP 500"))
+        assertTrue("a failure shows the plan", p.filter.isEnabled)
+        p.query.text = ""
+        p.search()
+        assertEquals("nothing is asked for an empty field", 3, searches.size)
+        p.query.text = "опл"
+        p.search()
+        p.bind("p2")
+        assertEquals("", p.query.text)
+        answers.last()("p2", ready)
+        searches[3].second("p1", RoadmapFound(setOf("tax")))
+        assertTrue("an answer of the old project is dropped", p.filter.isEnabled)
     }
 
     fun testATaskIsStartedAndOpenedFromTheSameTab() {
@@ -173,7 +209,7 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         answers.last()("p1", withDraft)
         assertEquals(1, titles.last())
         p.tree.tree.setSelectionRow(1)   // the first item of the draft
-        assertEquals(listOf("Синхронізація", "Схвалити", "Відхилити", "Додати пункт"), p.shownButtons())
+        assertEquals(listOf("Синхронізація", "Схвалити", "Відхилити", "Додати пункт", "Копіювати посилання"), p.shownButtons())
     }
 
     fun testAnAnswerOfTheOldProjectAndASecondActionAreDropped() {
