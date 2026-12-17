@@ -50,6 +50,32 @@ class RoadmapTest {
         assertEquals(listOf("7", "8"), listOf(map.active!!.id, map.draft!!.id))
     }
 
+    /** An item that fits stands under its parents, whatever their status; the draft is always whole. */
+    @Test
+    fun theFilterKeepsTheWayToAnItemAndNeverTouchesTheDraft() {
+        fun item(key: String, status: String, vararg inside: RoadmapItem, tasks: List<PlanningTask> = emptyList()) =
+            RoadmapItem(key, null, key, status, total = inside.size, items = inside.toList(), tasks = tasks)
+        val items = listOf(item("a", "done", item("a1", "done"), item("a2", "planned", item("a21", "active"))), item("b", "planned", item("b1", "dropped")),
+            item("c", "done", tasks = listOf(PlanningTask("t1", "Кошик", "running", null))))
+        val plan = map.active!!.copy(items = items)
+        val state = RoadmapState(map.copy(active = plan, draft = plan.copy(version = 22)))
+        fun shown(f: RoadmapFilter, group: Int = 1) = lines(RoadmapRules.tree(state, f)[group].children).map { it.trim().substringBefore(" [") }
+        assertEquals(listOf("a", "a1", "a2", "a21", "b", "b1", "c", "Кошик"), shown(RoadmapFilter.ALL))
+        assertEquals(listOf("a", "a2", "a21", "b"), shown(RoadmapFilter.OPEN))
+        assertEquals(listOf("a", "a2", "a21"), shown(RoadmapFilter.ACTIVE))
+        assertEquals("the draft", shown(RoadmapFilter.ALL, 0), shown(RoadmapFilter.ACTIVE, 0))
+        val b = RoadmapRules.tree(state, RoadmapFilter.OPEN)[1].children[1].open as RoadmapTarget.Item
+        assertEquals("the hidden part still counts: no new task, no removal", listOf("b1"), b.item.items.map { it.key })
+
+        val tasks = PlanningState.Known(Planning(emptyList(), emptyList(), listOf(PlanningTask("t1", "Кошик", "running", null))))
+        assertTrue("a task of a hidden item is not an «other» task", lines(RoadmapRules.planning(state, tasks, filter = RoadmapFilter.ACTIVE)).none { it.trim().startsWith("Інші") })
+        val finished = RoadmapState(map.copy(active = plan.copy(items = listOf(item("a", "done"))), draft = null))
+        assertEquals(listOf("Таких пунктів у плані немає"), shown(finished))
+        assertEquals("an unknown saved value shows everything", RoadmapFilter.ALL, RoadmapFilter.of("x"))
+    }
+
+    private fun shown(s: RoadmapState) = RoadmapRules.tree(s, RoadmapFilter.OPEN)[0].children.map { it.text }
+
     /** One tab: a task under an item is not repeated among the others, what waits stays on top. */
     @Test
     fun theTabShowsWhatWaitsThePlanAndTheOtherTasksOnce() {

@@ -121,6 +121,13 @@ class SideTree<T : Any>(
         if (tree.emptyText.text != text) tree.emptyText.text = text
     }
 
+    /** EDT: opens the way to every entry that [fits]. */
+    fun reveal(fits: (T) -> Boolean) {
+        top.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>().toList()
+            .filter { n -> nodeOf(n)?.open?.let(fits) == true }
+            .forEach { n -> (n.parent as? DefaultMutableTreeNode)?.takeIf { it !== top }?.let { tree.expandPath(TreePath(it.path)) } }
+    }
+
     /** EDT: rebuilds the tree only when it changed; what the user opened, closed or selected stays so. */
     fun show(nodes: List<SideNode<T>>) {
         if (nodes == shown) return

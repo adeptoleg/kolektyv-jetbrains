@@ -106,6 +106,20 @@ data class RoadmapForm(
     }
 }
 
+/** Which items of the approved plan the tab shows; [statuses] null — all of them. [id] is what the settings keep. */
+enum class RoadmapFilter(val id: String, private val statuses: Set<String>?) {
+    ALL("all", null), OPEN("open", setOf("planned", "active")), ACTIVE("active", setOf("active"));
+
+    fun fits(i: RoadmapItem): Boolean = statuses == null || i.status in statuses
+
+    /** The item fits, or something inside it does: then it stays as the way to that item. */
+    fun shows(i: RoadmapItem): Boolean = fits(i) || i.items.any(::shows)
+
+    companion object {
+        fun of(id: String?): RoadmapFilter = entries.firstOrNull { it.id == id } ?: ALL
+    }
+}
+
 /** Pure rules of the development plan and of the tab «Planning» that shows it. */
 object RoadmapRules {
     val STATUSES = listOf("planned", "active", "done", "dropped")
@@ -114,7 +128,8 @@ object RoadmapRules {
 
     fun status(s: String): String = if (s in STATUSES) I18n.message("roadmap.st_$s") else s
 
-    fun tree(s: RoadmapState): List<SideNode<RoadmapTarget>> = buildList {
+    /** [filter] is for the approved plan only: the user decides about a draft and must see all of it. */
+    fun tree(s: RoadmapState, filter: RoadmapFilter = RoadmapFilter.ALL): List<SideNode<RoadmapTarget>> = buildList {
         s.error?.let { add(SideNode(I18n.message("error.prefix", it), key = "error")) }
         val m = s.map ?: return@buildList
         if (m.collect == "failed") add(SideNode(I18n.message("roadmap.failed", m.error ?: "—"), key = "failed"))
@@ -125,15 +140,17 @@ object RoadmapRules {
             )
             add(SideNode(I18n.message("roadmap.draft", d.version), kind = SideNode.Kind.GROUP, key = "draft", children = removed + d.items.map { node(it, true) }))
         }
-        m.active?.let { a -> add(SideNode(I18n.message("roadmap.active", a.version), kind = SideNode.Kind.GROUP, key = "active", children = a.items.map { node(it, false) })) }
+        m.active?.let { a -> add(SideNode(I18n.message("roadmap.active", a.version), kind = SideNode.Kind.GROUP, key = "active", children =
+            a.items.filter(filter::shows).map { node(it, false, filter) }.ifEmpty { if (a.items.isEmpty()) emptyList() else listOf(SideNode(I18n.message("roadmap.filter_none"), key = "filter_none")) })) }
     }
 
     /**
      * The whole tab: what waits for the user, the plan with the tasks of its items, then the tasks that belong to no item
      * — a task stands once, with its state from the newest list of tasks: the plan is read less often and can be old.
-     * Without a plan the tasks stand at the top level.
+     * Without a plan the tasks stand at the top level. A task of an item that [filter] hides is hidden with it: it is
+     * not one of the «other» tasks.
      */
-    fun planning(s: RoadmapState, p: PlanningState, everyProject: Boolean = false): List<SideNode<RoadmapTarget>> {
+    fun planning(s: RoadmapState, p: PlanningState, everyProject: Boolean = false, filter: RoadmapFilter = RoadmapFilter.ALL): List<SideNode<RoadmapTarget>> {
         fun ids(t: PlanningTask): List<String> = listOf(t.id) + t.iterations.flatMap(::ids)
         val shown = s.map?.active?.flat().orEmpty().flatMap { (_, i) -> i.tasks.flatMap(::ids) }.toSet()
         val (first, tasks) = SideRules.planning(p.without(shown), everyProject).partition { it.key in setOf("failed", "old", "waiting") }
@@ -144,7 +161,7 @@ object RoadmapRules {
             s.map != null && !hasPlan && !s.map.collecting -> "roadmap.none"
             else -> null
         }
-        return first.map(::wrap) + tree(withTasks(s, p)) + listOfNotNull(none?.let { SideNode(I18n.message(it), key = "none") }) +
+        return first.map(::wrap) + tree(withTasks(s, p), filter) + listOfNotNull(none?.let { SideNode(I18n.message(it), key = "none") }) +
             if (hasPlan && rest.isNotEmpty()) listOf(SideNode(I18n.message("planning.other"), kind = SideNode.Kind.GROUP, key = "other", children = rest)) else rest
     }
 
@@ -162,12 +179,13 @@ object RoadmapRules {
         return s.copy(map = s.map?.let { it.copy(active = version(it.active), draft = version(it.draft)) })
     }
 
-    private fun node(i: RoadmapItem, draft: Boolean): SideNode<RoadmapTarget> {
+    /** The target keeps the whole item, with the parts that [filter] hides: the actions and the numbers are about all of it. */
+    private fun node(i: RoadmapItem, draft: Boolean, filter: RoadmapFilter = RoadmapFilter.ALL): SideNode<RoadmapTarget> {
         val hint = listOfNotNull(
             status(i.status), if (i.items.isEmpty()) null else "${i.done}/${i.total}",
             when (i.change) { "added" -> I18n.message("roadmap.new"); "changed" -> I18n.message("roadmap.changed"); else -> null },
         ).joinToString(" · ")
-        return SideNode(i.title, hint, RoadmapTarget.Item(i, draft), i.tasks.map(::work) + i.items.map { node(it, draft) }, key = i.key)
+        return SideNode(i.title, hint, RoadmapTarget.Item(i, draft), i.tasks.map(::work) + i.items.filter(filter::shows).map { node(it, draft, filter) }, key = i.key)
     }
 
     private fun work(t: PlanningTask): SideNode<RoadmapTarget> = wrap(SideRules.task(t, false))
