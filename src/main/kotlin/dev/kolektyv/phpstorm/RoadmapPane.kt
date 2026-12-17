@@ -141,7 +141,10 @@ class RoadmapPane(
         textEditor.emptyText.text = I18n.message("roadmap.find")
         textEditor.columns = 16
         addDocumentListener(object : DocumentAdapter() {
-            override fun textChanged(e: DocumentEvent) = typing.restart()
+            override fun textChanged(e: DocumentEvent) {
+                searched++   // an answer on its way is about the text that was
+                typing.restart()
+            }
         })
     }
     private val typing = Timer(TYPING_MS) { search() }.apply { isRepeats = false }

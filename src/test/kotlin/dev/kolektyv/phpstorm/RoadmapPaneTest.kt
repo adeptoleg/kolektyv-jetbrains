@@ -173,6 +173,23 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertEquals(listOf("План розвитку, редакція 22", "Ядро продажу", "Податки"), p.rows())
     }
 
+    /** Review of #23: the answer comes after the text changed and before the next search starts. */
+    fun testAnAnswerAboutTheTextBeforeIsDropped() {
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", ready)
+        p.query.text = "оплата"
+        p.search()
+        val before = p.rows()
+        p.query.text = "податки"
+        searches[0].second("p1", RoadmapFound(setOf("pay")))
+        assertEquals("the tree did not change", before, p.rows())
+        assertTrue(p.filter.isEnabled)
+        p.search()
+        searches[1].second("p1", RoadmapFound(setOf("tax")))
+        assertEquals(listOf("План розвитку, редакція 21", "Ядро продажу", "Податки"), p.rows())
+    }
+
     fun testATaskIsStartedAndOpenedFromTheSameTab() {
         val p = pane()
         val tasks = PlanningState.Known(Planning(emptyList(), listOf(PlanningTask("t9", "Звіт", "draft", null))))
