@@ -18,9 +18,10 @@ import javax.swing.event.DocumentEvent
 /** One question to the consultant; a null [answer] — none yet, or the session ended without one. */
 data class ConsultTurn(val id: Long, val question: String, val answer: String?)
 
-/** `GET /api/v1/projects/{id}/consult`: [state] of the last question — none / working / answered / failed; [talk] — the oldest first. */
-data class Consultation(val state: String, val talk: List<ConsultTurn>) {
-    val working: Boolean get() = state == "working"
+/** `GET /api/v1/projects/{id}/consult`: [state] of the last question — none / working / answered / failed; [talk] — the oldest first.
+ *  [pending] — the session has not ended yet: the answer may be here already, but the server refuses a new question. */
+data class Consultation(val state: String, val talk: List<ConsultTurn>, val pending: Boolean = false) {
+    val working: Boolean get() = pending || state == "working"
 }
 
 object ConsultJson {
@@ -29,6 +30,7 @@ object ConsultJson {
         return Consultation(
             d.str("state").ifEmpty { "none" },
             d.objects("talk").map { ConsultTurn(it.longOrNull("id") ?: 0, it.str("question"), it.strOrNull("answer")) },
+            d.boolOrNull("pending") == true,
         )
     }
 }

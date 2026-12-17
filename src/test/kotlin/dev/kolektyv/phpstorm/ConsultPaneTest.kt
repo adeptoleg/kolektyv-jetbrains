@@ -64,6 +64,10 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
         answers.last()("p1", ConsultState(Consultation("working", listOf(ConsultTurn(1, "де права?", null)))))
         p.question.text = "ще?"
         assertFalse("the consultant still answers", p.ask.isEnabled)
+        // the answer comes before the session ends: it shows at once, the next question waits
+        answers.last()("p1", ConsultState(ConsultJson.parse("""{"data":{"state":"answered","pending":true,"talk":[{"id":1,"question":"де права?","answer":"тут"}]}}""")))
+        assertTrue("тут" in p.answers.text)
+        assertFalse(p.ask.isEnabled)
         answers.last()("p1", ConsultState(Consultation("answered", listOf(ConsultTurn(1, "де права?", "тут")))))
         assertTrue(p.ask.isEnabled)
         assertTrue("тут" in p.answers.text)
