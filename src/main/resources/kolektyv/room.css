@@ -1,5 +1,5 @@
 :root { --bg: #2b2d30; --fg: #dfe1e5; --muted: #8c8f94; --border: #43454a; --link: #589df6; --error: #f75464;
-        --field: #1e1f22; --accent: #3574f0; --font: system-ui, sans-serif; --size: 13px; }
+        --field: #1e1f22; --accent: #3574f0; --busy: #6ba4ff; --done: #6cbf7b; --wait: #e0a94b; --fail: #f2777f; --font: system-ui, sans-serif; --size: 13px; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: var(--font), sans-serif;
              font-size: var(--size); }
@@ -29,7 +29,12 @@ textarea:focus { outline: none; border-color: var(--accent); }
 #charts svg text { fill: var(--muted); font-size: 11px; }
 .node { display: flex; align-items: center; gap: 8px; padding: 2px 0; flex-wrap: wrap; }
 .node .state { color: var(--muted); }
-.node.blocked .state { color: var(--error); }
+.tone-busy, .node .tone-busy { color: var(--busy); }
+.tone-done, .node .tone-done { color: var(--done); }
+.tone-wait, .node .tone-wait { color: var(--wait); }
+.tone-fail, .node .tone-fail { color: var(--fail); }
+#status-chip.tone-busy { color: var(--busy); } #status-chip.tone-done { color: var(--done); }
+#status-chip.tone-wait { color: var(--wait); } #status-chip.tone-fail { color: var(--fail); }
 .question { border-left: 3px solid var(--accent); padding: 4px 8px; margin: 6px 0; }
 .question .who { color: var(--muted); font-style: italic; }
 .question .row { display: flex; gap: 8px; margin-top: 4px; align-items: flex-end; }

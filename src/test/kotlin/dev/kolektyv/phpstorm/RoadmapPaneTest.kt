@@ -22,9 +22,9 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         return onForm(form)
     }
 
-    override fun reason(text: String): String? {
+    override fun reason(text: String, title: String, optional: Boolean): String? {
         whileAsked()
-        return "зайве"
+        return if (optional) "" else "зайве"
     }
 
     override fun confirm(text: String, title: String): Boolean {
@@ -328,6 +328,60 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertEquals(1, pages.size)
         answers.last()("p2", ready)
         assertTrue("the new project is not blocked", p.shownButtons().isNotEmpty())
+    }
+
+    /** What goes to the server: the path and the body of the last call. */
+    private fun sent(): String {
+        var text = ""
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { x ->
+            text = x.requestURI.path + " " + x.requestBody.readBytes().toString(Charsets.UTF_8)
+            x.sendResponseHeaders(200, 2)
+            x.responseBody.use { it.write("{}".toByteArray()) }
+        }
+        server.start()
+        try {
+            calls.last()(CollectiveApi("http://127.0.0.1:${server.address.port}", "t"), "p1")
+        } finally {
+            server.stop(0)
+        }
+        return text
+    }
+
+    private fun press(p: RoadmapPane, text: String) =
+        com.intellij.util.ui.UIUtil.findComponentsOfType(p, javax.swing.JButton::class.java).single { it.text == text && it.isVisible }.doClick()
+
+    fun testAProposalIsReadWholeBeforeItIsApprovedAndAStaleOneIsOnlyRejected() {
+        val p = pane()
+        p.bind("p1")
+        fun offer(error: String?) = PlanProposal("pr1", "adepto", "Злито #5", 21, error,
+            listOf(ProposedChange("update", "Оплата", listOf(ProposedField("status", "active", "done", false)), listOf("чому"), emptyList())))
+        answers.last()("p1", RoadmapState(withDraft.map!!.copy(proposals = listOf(offer(null)))))
+        assertEquals("the draft and the proposal wait", 2, titles.last())
+        p.pick("Злито #5")
+        press(p, "Схвалити")
+        assertTrue(pages.single().text, "− в роботі\n+ зроблено" in pages.single().text && "чому" in pages.single().text)
+        val body = sent()
+        assertTrue(body, "/projects/p1/roadmap/proposals/pr1/decision" in body && "\"decision\":\"approve\"" in body && "\"version\":21" in body)
+
+        actions.last()(null)
+        answers.last()("p1", RoadmapState(ready.map!!.copy(proposals = listOf(offer("пункту вже немає")))))
+        p.pick("Злито #5")
+        assertFalse("Схвалити" in p.shownButtons())
+        press(p, "Відхилити")
+        assertTrue("\"decision\":\"reject\"" in sent())
+    }
+
+    fun testTheFilterShowsTheItemThatSomebodyWorksOnNow() {
+        val p = pane()
+        p.bind("p1")
+        fun now(item: String) = RoadmapState(ready.map!!.copy(working = listOf(WorkNow("w1", false, "adepto", "Кошик", item, "cart", emptyList(), 5, emptyList()))))
+        answers.last()("p1", now("tax"))
+        p.filter.selectedItem = RoadmapFilter.NOW
+        assertEquals(listOf("Працюють зараз", "Кошик", "План розвитку, редакція 21", "Ядро продажу", "Податки"), p.rows())
+        p.load()
+        answers.last()("p1", now("pay"))
+        assertEquals("another item is in work now", "Оплата", p.rows().last())
     }
 
     /** Review of #20: the plan that the user saw goes with the removal, not the one that came while the dialog was open. */

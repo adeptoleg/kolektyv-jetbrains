@@ -133,6 +133,11 @@ class CollectiveApi(
         post("/api/v1/projects/${seg(projectId)}/roadmap/${seg(roadmapId)}/decision", mapOf("decision" to decision), OK)
     }
 
+    /** `POST …/roadmap/proposals/{proposal}/decision`: approve | reject; [version] — the plan next to which the user saw the proposal, another one is in force — 409. */
+    fun decideProposal(projectId: String, proposalId: String, decision: String, version: Int, note: String) {
+        post("/api/v1/projects/${seg(projectId)}/roadmap/proposals/${seg(proposalId)}/decision", mapOf("decision" to decision, "version" to version, "note" to note), OK)
+    }
+
     /** `POST …/roadmap/items/{key}/task`: a draft task under an item of the plan. */
     fun createRoadmapTask(projectId: String, key: String): TaskRef {
         val t = CollectiveJson.parseTaskCard(post("/api/v1/projects/${seg(projectId)}/roadmap/items/${seg(key)}/task", emptyMap(), CREATED))

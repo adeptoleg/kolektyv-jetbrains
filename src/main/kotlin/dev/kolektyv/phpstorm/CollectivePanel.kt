@@ -13,7 +13,6 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.components.panels.VerticalLayout
-import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
@@ -186,7 +185,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private var shownView: CardView? = null
 
     init {
-        picker.renderer = textListCellRenderer(I18n.message("panel.no_tasks")) { it.label }
+        picker.renderer = Tone.tasks(I18n.message("panel.no_tasks"))
         picker.addActionListener { if (!updatingPicker) onSelectionChanged() }
         val refresh = JButton(I18n.message("panel.refresh")).apply { addActionListener { pollNow() } }
         val dismiss = JButton(I18n.message("panel.dismiss")).apply {
@@ -1272,7 +1271,11 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
 
     private fun renderHeader(h: HeaderView?) {
         header.text = if (h == null) I18n.message("panel.pick_task") else "<html><b>" + PathLinks.escape(h.title) + "</b><br>" +
-            PathLinks.escape(I18n.message("panel.header", h.status, h.spend)) + "</html>"
+            I18n.message("panel.header", colored(h.status), PathLinks.escape(h.spend)) + "</html>"
+    }
+
+    private fun colored(status: String): String = PathLinks.escape(status).let { s ->
+        Tone.of(status)?.let { "<font color=\"#${com.intellij.ui.ColorUtil.toHex(it.color)}\">$s</font>" } ?: s
     }
 
     private fun renderDecisions(view: CardView) {
@@ -1287,7 +1290,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             nodesPanel.add(JBLabel(view.nodesTitle ?: ""))
             for (node in view.nodes) {
                 val row = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0))
-                row.add(JBLabel(node.text))
+                row.add(JBLabel(node.text).apply { node.tone?.let { foreground = it.color } })
                 node.decisions.forEach { row.add(decisionButton(it)) }
                 nodesPanel.add(row)
             }

@@ -17,7 +17,8 @@ repository and checks it itself. Decisions stay with you. This plugin brings the
   <li>notifications when a question, a plan or a blocked step waits for you;</li>
   <li>each task in its own editor tab, with charts and project images; only the tasks of the open project;</li>
   <li>«New task» with a choice of the work scheme and the models of its roles;</li>
-  <li>planning: what waits for you, the development plan of the project with the tasks of each item, search and filter;</li>
+  <li>planning: what waits for you, the development plan of the project with the tasks of each item, search and filter, who works now,
+      the proposals of agents;</li>
   <li>«Consultant»: a short question about the code, answered by one read-only model session or by your own Claude or Codex agent of the IDE;</li>
   <li>knowledge and documentation: the project description, the map of the modules, the data models, the documents of the
       project; lessons that the team learned and that wait for your decision;</li>
@@ -33,6 +34,10 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>«Planning»: who works now — sessions and tasks, with the branch, the files and a warning about the same files; a mark on the
+      item of the plan and the filter «Being worked on now» (needs a current Kolektyv server).</li>
+  <li>«Planning»: proposals of agents to the plan — read the whole change, then approve or reject it.</li>
+  <li>Statuses have colors in every list and in the room of a task: in progress, finished, waits for you, failed.</li>
   <li>New tab «Consultant»: ask a short question about the code of the project. One model reads the main branch and
       answers, without a task and a plan (needs a current Kolektyv server).</li>
   <li>«Consultant»: Claude or Codex that you installed in the IDE can answer too. It only reads, in a copy of the last commit.</li>

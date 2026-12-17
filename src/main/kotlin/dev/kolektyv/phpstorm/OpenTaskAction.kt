@@ -8,7 +8,6 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.popup.JBPopupFactory
-import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 
 /**
  * «Kolektyv: open task…» (Find Action): a list of the tasks of this IDE project ([ProjectScopes]) with speed search;
@@ -56,7 +55,7 @@ class OpenTaskAction : AnAction(), DumbAware {
         }
         JBPopupFactory.getInstance().createPopupChooserBuilder(tasks)
             .setTitle(I18n.message("action.open_task"))
-            .setRenderer(textListCellRenderer { it.label })
+            .setRenderer(Tone.tasks(""))
             .setNamerForFiltering { it.label }
             .setItemChosenCallback { TaskTabs.open(project, it.id, it.title) }
             .createPopup()

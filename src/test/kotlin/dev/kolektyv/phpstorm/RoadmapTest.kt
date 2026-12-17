@@ -109,6 +109,36 @@ class RoadmapTest {
     }
 
     @Test
+    fun whoWorksNowStandsAboveThePlanAndMarksItsItem() {
+        val now = RoadmapJson.parse(
+            """{"data":{"working":[
+              {"id":"w1","kind":"session","who":"adepto · X","what":"Кошик\u202e","item":"pay","branch":"cart","files":["a.php"],"minutes":24,"quiet":1,
+               "overlaps":[{"id":"t1","with":"Колектив: Звіт","files":["a.php"]}]},
+              {"id":"t1","kind":"task","who":"Колектив","what":"Звіт","item":null,"branch":null,"files":["a.php"],"minutes":3,"quiet":0,"overlaps":[]}],
+             "proposals":[{"id":"p1","by":"adepto","why":"Злито #5","created_at":"x","base_version":20,"version":21,"error":null,
+               "items":[{"op":"update","key":"pay","title":"Оплата","fields":[{"field":"details","old":"a","new":"b","part":true}],"notes":["n"],"moved":["details"]}]}]}}""",
+        )
+        val tree = RoadmapRules.tree(RoadmapState(now.copy(active = map.active)))
+        assertEquals(
+            listOf("Пропозиції до плану [1]", "  Злито #5 [adepto]", "    Оплата [змінити]",
+                "Працюють зараз [2]", "  Кошик⟦U+202E⟧ [adepto · X · cart · 24 хв]", "    Ті самі файли: Колектив: Звіт [a.php]", "  Звіт [Колектив · 3 хв]"),
+            lines(tree.take(2)),
+        )
+        val shop = tree[2].children[0]
+        assertEquals(listOf("●", "● adepto · X"), listOf(shop.badge, shop.children[0].badge))
+        assertEquals("a running task opens its room", RoadmapTarget.Work(TaskRef("t1", "Звіт", "running")), tree[1].children[1].open)
+        val page = PlanNowRules.page(now.proposals[0]).text
+        assertTrue(page, "Зміст плану (…):\n− a\n+ b" in page && "Змінилось, відколи агент читав план: Зміст плану" in page)
+        assertEquals("an older server says nothing", emptyList<WorkNow>(), map.working)
+    }
+
+    @Test
+    fun aStatusHasOneColorEverywhere() {
+        assertEquals(listOf(Tone.BUSY, Tone.DONE, Tone.WAIT, Tone.FAIL, null, null), listOf("active", "done", "plan_review", "blocked", "draft", "<x>").map(Tone::of))
+        assertEquals(Tone.DONE, RoadmapRules.tree(RoadmapState(map))[1].children[0].children[0].children[0].tone)
+    }
+
+    @Test
     fun aFailureKeepsTheLastPlanAndIsSaid() {
         val s = RoadmapState(error = "HTTP 500").after(RoadmapState(map))
         assertEquals("Помилка: HTTP 500", RoadmapRules.tree(s)[0].text)

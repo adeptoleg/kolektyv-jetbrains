@@ -119,7 +119,7 @@ data class HeaderView(val title: String, val status: String, val spend: String)
 data class DecisionView(val key: String, val decision: String, val enabled: Boolean)
 
 /** Shown model of one node row. */
-data class NodeView(val id: String, val text: String, val decisions: List<DecisionView>)
+data class NodeView(val id: String, val text: String, val decisions: List<DecisionView>, val tone: Tone? = null)
 
 /** Shown model of one open question with its answer button. */
 data class QuestionView(val id: String, val askedBy: String, val body: String, val sendEnabled: Boolean)
@@ -160,6 +160,7 @@ object CardViews {
                     n.id,
                     I18n.message("card.node", i + 1, n.title, n.status, n.attempts),
                     Decisions.forNode(n.status).map { DecisionView(key, it, key !in decisionsInFlight) },
+                    Tone.of(n.status),
                 )
             },
             questions = card.openQuestions.map { QuestionView(it.id, it.askedBy, it.body, it.id !in answersInFlight) },

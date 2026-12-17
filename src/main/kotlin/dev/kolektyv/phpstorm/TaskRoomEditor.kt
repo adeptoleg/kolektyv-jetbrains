@@ -500,7 +500,7 @@ object RoomTheme {
         "accent" to hex(JBUI.CurrentTheme.Focus.focusColor()),
         "font" to UIUtil.getLabelFont().family,
         "size" to UIUtil.getLabelFont().size.toString() + "px",
-    )
+    ) + Tone.entries.associate { it.id to hex(it.color) }
 
     private fun hex(c: Color): String = String.format("#%02x%02x%02x", c.red, c.green, c.blue)
 }
