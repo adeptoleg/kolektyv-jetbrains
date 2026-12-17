@@ -20,11 +20,13 @@ class VerifierApiTest {
     @Test
     fun noClassUsesDeprecatedApi() {
         // Both SimpleListCellRenderer.create overloads are scheduled for removal (verifier of 0.5.14, IDE 263);
-        // the platform's replacement is textListCellRenderer / listCellRenderer of the UI DSL.
+        // the platform's replacement is textListCellRenderer of the UI DSL. Its listCellRenderer { } is no way out: the rows
+        // (LcrRow, LcrTextInitParams) are experimental (verifier of 0.5.98) — a colored row is a ColoredListCellRenderer.
         // Verifier of 0.5.58: the inspection profile comes from InspectionProfileManager.currentProfile, the recent
         // projects from RecentProjectsManagerBase.getRecentPaths.
         val banned = listOf(
             "com/intellij/ui/SimpleListCellRenderer", "com/intellij/profile/codeInspection/InspectionProjectProfileManager", "getRecentProjectsActions",
+            "com/intellij/ui/dsl/listCellRenderer/Lcr",
         )
         val url = CollectiveToolWindowFactory::class.java.getResource("CollectiveToolWindowFactory.class")!!
         val classes: Map<String, ByteArray> = when (url.protocol) {   // tests run over the plugin jar or over class dirs
