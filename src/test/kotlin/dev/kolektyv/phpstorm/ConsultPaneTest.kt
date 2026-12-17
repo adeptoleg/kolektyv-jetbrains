@@ -104,6 +104,45 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
         assertTrue("a late answer about another project", p.who.isVisible)
     }
 
+    private fun asking(): ConsultPane = ConsultPane(this).apply {
+        update(bound("p1"))
+        question.text = "де?"
+        send()
+        results.last()(null)
+    }
+
+    fun testASlowServerGetsOneRequestAtATimeAndItsAnswerShows() {
+        val p = asking()
+        answers.last()("p1", ConsultState(Consultation("working", listOf(ConsultTurn(1, "де?", null)))))
+        p.tick()
+        val slow = answers.size
+        p.tick()
+        p.tick()
+        assertEquals("no second request", slow, answers.size)
+        answers.last()("p1", ConsultState(Consultation("answered", listOf(ConsultTurn(1, "де?", "тут")))))
+        p.question.text = "ще?"
+        assertTrue(p.ask.isEnabled)
+        assertTrue("тут" in p.answers.text)
+        p.tick()
+        assertEquals("nothing to wait for", slow, answers.size)
+    }
+
+    fun testAnAcceptedQuestionIsFollowedAfterAFailedRequest() {
+        val p = asking()
+        answers.last()("p1", ConsultState(error = "немає зв'язку"))
+        p.question.text = "ще?"
+        assertFalse("the first question still waits", p.ask.isEnabled)
+        val before = answers.size
+        p.tick()
+        assertEquals(before + 1, answers.size)
+        repeat(10) { p.tick() }
+        assertEquals("a lost request is repeated", before + 2, answers.size)
+        answers.last()("p1", ConsultState(Consultation("answered", listOf(ConsultTurn(1, "де?", "тут")))))
+        assertTrue("тут" in p.answers.text)
+        assertTrue(p.ask.isEnabled)
+        assertEquals("the question is sent once", 1, sent.size)
+    }
+
     fun testAnotherProjectDropsTheTalkAndLateAnswers() {
         val p = ConsultPane(this)
         p.update(bound("p1"))

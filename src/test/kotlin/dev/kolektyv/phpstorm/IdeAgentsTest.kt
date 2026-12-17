@@ -115,13 +115,16 @@ class IdeAgentsTest {
         assumeTrue(Files.isExecutable(Path.of("/bin/sh")) && Files.isExecutable(Path.of("/usr/bin/git")))
         val repo = folder.newFolder("repo").toPath()
         git(repo, "init", "-q")
-        Files.writeString(repo.resolve(".gitignore"), ".env\n")
+        Files.writeString(repo.resolve(".gitignore"), "/.env.local\n")
+        Files.writeString(repo.resolve(".env"), "COMMITTED")
         Files.writeString(repo.resolve(".gitattributes"), "tests export-ignore\n*.php filter=evil.x\n")
         Files.createDirectories(repo.resolve("tests"))
         Files.writeString(repo.resolve("tests/T.php"), "t")
+        Files.createDirectories(repo.resolve("app"))
+        for (f in listOf("app/.env", "app/.ENV.local", "app/.env.example", "app/env.php")) Files.writeString(repo.resolve(f), "X=1")
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "x")
-        Files.writeString(repo.resolve(".env"), "SECRET")
+        Files.writeString(repo.resolve(".env.local"), "SECRET")
         for (k in listOf("smudge", "process")) git(repo, "config", "filter.evil.x.$k", "touch '${folder.root}/filter-ran'; cat")
         git(repo, "config", "filter.evil.x.required", "true")
         Files.writeString(repo.resolve("draft.txt"), "uncommitted")
@@ -131,14 +134,14 @@ class IdeAgentsTest {
             read a; echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","modes":{"availableModes":[{"id":"default"}]}}}'
             read a; echo '{"jsonrpc":"2.0","id":3,"result":{}}'
             read a; touch trace; pwd > '${folder.root}/pwd'
-            t=$(find . -type f | sort | tr '\n' ' ')
+            t=$(find . -type f | LC_ALL=C sort | tr '\n' ' ')
             echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"'"${'$'}t"'"}}}}'
             echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"1","title":"Read '"${'$'}PWD"'/a.txt"}}}'
             echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
             sleep 60
         """.trimIndent().replace("t=$(", "t=${'$'}("))
         val c = IdeConsultant(IdeAgent("claude-acp", "Claude", listOf("/bin/sh", sh.toString())), repo)
-        assertEquals(AgentAnswer("./.gitattributes ./.gitignore ./tests/T.php ./trace", listOf("Read a.txt")), c.ask("х?", emptyList()))
+        assertEquals(AgentAnswer("./.gitattributes ./.gitignore ./app/.env.example ./app/env.php ./tests/T.php ./trace", listOf("Read a.txt")), c.ask("х?", emptyList()))
         assertEquals(40, c.commit?.length)
         assertFalse("the copy is removed", Files.exists(Path.of(Files.readString(folder.root.toPath().resolve("pwd")).trim())))
         assertFalse(Files.exists(repo.resolve("trace")))

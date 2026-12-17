@@ -306,6 +306,8 @@ class IdeConsultant(private val agent: IdeAgent, private val base: Path) {
         val top = Path.of(git(base, tmp, "rev-parse", "--show-toplevel"))
         val head = git(top, tmp, "rev-parse", "HEAD")
         git(top, tmp, "read-tree", head)
+        // a committed `.env` can hold secrets too: it leaves our index, so it never reaches the copy (a failure stops here)
+        git(top, tmp, "rm", "--cached", "-r", "-f", "-q", "--ignore-unmatch", "--", *SECRET_FILES)
         // the settings of a repository can name programs that convert files (`filter.*`): none of them runs here
         val filters = git(top, tmp, "config", "--name-only", "--list").lines().filter { it.startsWith("filter.") }.map { it.substringBeforeLast('.') }.distinct()
         for (f in filters) {
@@ -342,6 +344,12 @@ class IdeConsultant(private val agent: IdeAgent, private val base: Path) {
     }
 
     private companion object {
+        /** At every level and in any letter case; the examples stay, they explain the settings. */
+        val SECRET_FILES = arrayOf(
+            ":(top,glob,icase)**/.env", ":(top,glob,icase)**/.env/**", ":(top,glob,icase)**/.env.*",
+            ":(top,exclude,glob,icase)**/.env.example", ":(top,exclude,glob,icase)**/.env.dist", ":(top,exclude,glob,icase)**/.env.sample",
+        )
+
         const val START = 60L
 
         /** The server waits 15 minutes. */
