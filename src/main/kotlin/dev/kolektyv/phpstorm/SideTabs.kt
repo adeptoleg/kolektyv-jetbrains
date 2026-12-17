@@ -173,7 +173,7 @@ object SideRules {
         return buildList {
             failure?.let(::add)
             if (p.waiting.isNotEmpty()) {
-                add(SideNode(I18n.message("planning.waiting"), p.waiting.size.toString(), kind = SideNode.Kind.GROUP, key = "waiting", children = p.waiting.mapIndexed { i, w ->
+                add(SideNode(I18n.message("planning.waiting"), p.waiting.size.toString(), kind = SideNode.Kind.GROUP, key = "waiting", tone = Tone.WAIT, children = p.waiting.mapIndexed { i, w ->
                     val kind = when (w.kind) {
                         "question" -> I18n.message("planning.question")
                         "plan" -> I18n.message("planning.plan")
@@ -201,9 +201,10 @@ object SideRules {
     internal fun task(t: PlanningTask, everywhere: Boolean): SideNode<TaskRef> {
         fun step(s: PlanningStep): SideNode<TaskRef> = SideNode(
             s.title, if (s.attempts > 1) "${s.status} · ${s.attempts}" else s.status, TaskRef(t.id, t.title, t.status, s.id), s.steps.map(::step), key = s.id,
+            tone = Tone.of(s.status),
         )
         val hint = listOfNotNull(t.status, t.project?.takeIf { everywhere && it.isNotBlank() }).joinToString(" · ")
-        return SideNode(t.title, hint, TaskRef(t.id, t.title, t.status), t.steps.map(::step) + t.iterations.map { task(it, false) }, key = t.id)
+        return SideNode(t.title, hint, TaskRef(t.id, t.title, t.status), t.steps.map(::step) + t.iterations.map { task(it, false) }, key = t.id, tone = Tone.of(t.status))
     }
 
     fun lessons(all: List<Lesson>): List<SideRow<Lesson>> =

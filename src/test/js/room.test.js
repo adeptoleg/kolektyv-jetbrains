@@ -96,6 +96,17 @@ const card = (enabled) => ({ type: 'card', card: { id: 't', title: 'T', status: 
   nodesTitle: 'N', nodes: [], questions: [{ id: 'q1', askedBy: 'w', enabled, body: [{ t: 'text', v: 'Q?' }] }] } });
 
 const tests = {
+  'a status has the color of its meaning, an unknown one has none'() {
+    const { k, $ } = load();
+    const shown = (status) => {
+      const c = card(true);
+      c.card.status = status;
+      c.card.nodes = [{ n: 1, title: 'A', status, attempts: 1, decisions: [] }];
+      k.receive(c);
+      return $('status-chip').className;
+    };
+    assert.deepStrictEqual(['running', 'done', 'plan_review', 'failed', 'draft', 'x tone-done'].map(shown), ['tone-busy', 'tone-done', 'tone-wait', 'tone-fail', '', '']);
+  },
   'at most 24 previews hold data, older ones unload and load again on click'() {
     const { doc, posted, k } = load();
     k.receive({ type: 'events', events: Array.from({ length: 30 }, (_, i) => event(i + 1, `img/${i}.png`)) });

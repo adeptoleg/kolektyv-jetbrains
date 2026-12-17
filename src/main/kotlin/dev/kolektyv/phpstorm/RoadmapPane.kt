@@ -52,10 +52,13 @@ interface RoadmapHost {
 interface RoadmapDialogs {
     fun form(was: RoadmapItem?, form: RoadmapForm, parents: List<Pair<Int, RoadmapItem>>): RoadmapForm?
 
-    /** Why the item is removed; null — cancelled. */
-    fun reason(text: String): String?
+    /** Why the item is removed or the proposal is rejected; null — cancelled. An [optional] answer can be empty. */
+    fun reason(text: String, title: String, optional: Boolean): String?
 
     fun confirm(text: String, title: String): Boolean
+
+    /** [question] under the whole [text], which the user can scroll to its end before the answer. */
+    fun approve(question: String, text: String): Boolean
 
     fun error(text: String)
 
@@ -65,14 +68,16 @@ interface RoadmapDialogs {
 private class IdeRoadmapDialogs(private val project: Project) : RoadmapDialogs {
     override fun form(was: RoadmapItem?, form: RoadmapForm, parents: List<Pair<Int, RoadmapItem>>) = RoadmapDialog.ask(project, was, form, parents)
 
-    override fun reason(text: String): String? = Messages.showInputDialog(project, DialogText.plain(text), I18n.message("roadmap.remove"), null, "",
+    override fun reason(text: String, title: String, optional: Boolean): String? = Messages.showInputDialog(project, DialogText.plain(text), title, null, "",
         object : com.intellij.openapi.ui.InputValidator {
-            override fun checkInput(s: String?) = (s?.trim()?.length ?: 0) >= 3
+            override fun checkInput(s: String?) = (s?.trim()?.length ?: 0) in (if (optional) 0..500 else 3..600)
             override fun canClose(s: String?) = checkInput(s)
         })?.trim()
 
     override fun confirm(text: String, title: String) =
         Messages.showOkCancelDialog(project, DialogText.plain(text), title, Messages.getOkButton(), Messages.getCancelButton(), null) == Messages.OK
+
+    override fun approve(question: String, text: String) = ApproveDialog(project, question, text).showAndGet()
 
     override fun error(text: String) = Messages.showErrorDialog(project, DialogText.plain(text), I18n.message("product.name"))
 
@@ -82,7 +87,8 @@ private class IdeRoadmapDialogs(private val project: Project) : RoadmapDialogs {
 /**
  * The tab «Planning»: what waits for the user, the development plan of the bound project (the draft first) with the tasks
  * of its items, and the other tasks. The buttons follow the selected line: the collection («Synchronize»), the changes of
- * the plan, a new task under an item; start, pause or resume a task. [onTitle] gets the number of drafts that wait.
+ * the plan, the decision about a draft or a proposal, a new task under an item; start, pause or resume a task. [onTitle]
+ * gets how many drafts and proposals wait.
  */
 class RoadmapPane(
     project: Project,
@@ -156,6 +162,8 @@ class RoadmapPane(
     internal val tree = SideTree<RoadmapTarget>("", doubleClick = true, onSelect = { picked = it; buttons() }) {
         when (it) {
             is RoadmapTarget.Item -> dialogs.page(RoadmapRules.page(it.item))
+            is RoadmapTarget.Now -> dialogs.page(PlanNowRules.page(it.work))
+            is RoadmapTarget.Offer -> dialogs.page(PlanNowRules.page(it.proposal))
             is RoadmapTarget.Work -> if (it.task.step == null) panel.openTask(it.task) else panel.openStep(it.task, it.task.step)
         }
     }
@@ -211,7 +219,7 @@ class RoadmapPane(
 
     private fun shown(): RoadmapFilter = filter.selectedItem as? RoadmapFilter ?: RoadmapFilter.ALL
 
-    private fun view() = RoadmapView(shown(), found.keys)
+    private fun view() = RoadmapView(shown(), found.keys, state.map?.now.orEmpty())
 
     /** Asks for what the field has now; an empty field shows the plan again. After a failure the plan shows without a search. */
     internal fun search() {
@@ -236,6 +244,8 @@ class RoadmapPane(
         CopyPasteManager.getInstance().setContents(StringSelection(RoadmapRules.link(CollectiveSettings.getInstance().serverUrl, id, t.item.key, draft)))
     }
 
+    private fun offer(): PlanProposal? = (picked as? RoadmapTarget.Offer)?.proposal
+
     private fun work(): TaskRef? = (picked as? RoadmapTarget.Work)?.task
 
     /** The selected item of the approved plan: a draft is only read. */
@@ -247,7 +257,9 @@ class RoadmapPane(
         panel.loadRoadmap { of, answer ->
             if (of != id || projectId != id || request != asked) return@loadRoadmap
             val seen = state.map?.active?.version
+            val now = state.map?.now
             state = answer.after(state)
+            if (shown() == RoadmapFilter.NOW && now != state.map?.now) reveal = true   // another item is in work: open the way to it
             // also while an answer is awaited: it is about the plan that was
             if (query.text.isNotBlank() && seen != state.map?.active?.version) search()
             if (settling) {
@@ -276,7 +288,7 @@ class RoadmapPane(
         }
         note.text = if (m?.collecting == true) I18n.message("roadmap.collecting", m.round) else found.error ?: ""
         note.isVisible = note.text.isNotEmpty()
-        onTitle(if (m?.draft != null) 1 else 0)
+        onTitle((if (m?.draft != null) 1 else 0) + (m?.proposals?.size ?: 0))
         buttons()
     }
 
@@ -287,8 +299,10 @@ class RoadmapPane(
         val m = state.map
         val i = selected()
         sync.isVisible = m != null && RoadmapRules.modes(m).isNotEmpty()
-        approve.isVisible = m?.draft != null && !m.collecting
-        reject.isVisible = approve.isVisible
+        // the buttons are about the selected proposal, else about the draft
+        val p = offer()
+        reject.isVisible = p != null || (m?.draft != null && !m.collecting)
+        approve.isVisible = reject.isVisible && p?.error == null
         add.isVisible = m != null
         change.isVisible = i != null
         mark.isVisible = i?.suggest != null
@@ -326,10 +340,24 @@ class RoadmapPane(
     }
 
     private fun decide(decision: String) {
+        offer()?.let { return decide(it, decision == "promote") }
         val from = seen() ?: return
         val d = state.map?.draft ?: return
         val text = I18n.message(if (decision == "promote") "roadmap.confirm_approve" else "roadmap.confirm_reject", d.version)
         if (dialogs.confirm(text, I18n.message("roadmap.draft", d.version))) act(from, { api, id -> api.decideRoadmap(id, d.id, decision) })
+    }
+
+    /** An approval changes the plan at once: the question stands with the whole proposal. */
+    private fun decide(p: PlanProposal, approved: Boolean) {
+        val from = seen() ?: return
+        val why = PlanNowRules.line(p.why)
+        val note = if (approved) {
+            if (!dialogs.approve(I18n.message("roadmap.confirm_proposal", why), PlanNowRules.text(p))) return
+            ""
+        } else {
+            dialogs.reason(I18n.message("roadmap.reject_proposal", why), I18n.message("roadmap.proposals"), true) ?: return
+        }
+        act(from, { api, id -> api.decideProposal(id, p.id, if (approved) "approve" else "reject", p.version, note) })
     }
 
     internal fun createTask(i: RoadmapItem) {
@@ -341,7 +369,7 @@ class RoadmapPane(
 
     internal fun askRemove(i: RoadmapItem) {
         val from = seen() ?: return
-        val why = dialogs.reason(I18n.message("roadmap.remove_reason", i.title)) ?: return
+        val why = dialogs.reason(I18n.message("roadmap.remove_reason", i.title), I18n.message("roadmap.remove"), false) ?: return
         change(from, mapOf("op" to "remove", "key" to i.key, "note" to why))
     }
 
@@ -404,6 +432,31 @@ class RoadmapPane(
         const val TYPING_MS = 300
         /** The server takes no longer one. */
         const val MAX_QUERY = 300
+    }
+}
+
+/** The whole proposal, which scrolls, and the decision about it. */
+internal class ApproveDialog(project: Project, private val question: String, private val text: String) : DialogWrapper(project, true) {
+    init {
+        title = I18n.message("roadmap.proposals")
+        setOKButtonText(I18n.message("knowledge.promote"))
+        init()
+    }
+
+    public override fun createCenterPanel(): JComponent = JPanel(BorderLayout(0, JBUI.scale(8))).apply {
+        add(JBScrollPane(JBTextArea(text).apply {
+            isEditable = false
+            lineWrap = true
+            wrapStyleWord = true
+            caretPosition = 0
+        }), BorderLayout.CENTER)
+        add(JBTextArea(question).apply {
+            isEditable = false
+            isOpaque = false
+            lineWrap = true
+            wrapStyleWord = true
+        }, BorderLayout.SOUTH)
+        preferredSize = JBUI.size(720, 520)
     }
 }
 

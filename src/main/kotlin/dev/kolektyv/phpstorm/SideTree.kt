@@ -29,6 +29,10 @@ data class SideNode<T>(
     val children: List<SideNode<T>> = emptyList(),
     val kind: Kind = Kind.PLAIN,
     val key: String = text,
+    /** The meaning of the [hint]: its color; null — gray. */
+    val tone: Tone? = null,
+    /** Who works on this line now, after the hint. */
+    val badge: String? = null,
 ) {
     enum class Kind { GROUP, FOLDER, FILE, PLAIN }
 }
@@ -82,7 +86,8 @@ class SideTree<T : Any>(
                     else -> null
                 }
                 append(n.text, if (n.kind == SideNode.Kind.GROUP) SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES else SimpleTextAttributes.REGULAR_ATTRIBUTES)
-                n.hint?.let { append("  $it", SimpleTextAttributes.GRAYED_ATTRIBUTES) }
+                n.hint?.let { append("  $it", n.tone?.let { t -> SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, t.color) } ?: SimpleTextAttributes.GRAYED_ATTRIBUTES) }
+                n.badge?.let { append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, Tone.BUSY.color)) }
             }
         }
         tree.addMouseListener(object : MouseAdapter() {

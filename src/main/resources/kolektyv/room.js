@@ -158,6 +158,7 @@
     card = c;
     $('title').textContent = c ? c.title : t('room.loading');
     $('status-chip').textContent = c ? c.status : '';
+    $('status-chip').className = c ? tone(c.status) : '';
     $('spend').textContent = c && c.header ? c.header : '';
     var dec = $('decisions');
     dec.replaceChildren();
@@ -165,6 +166,15 @@
     renderCharts(c);
     renderNodes(c);
     renderQuestions(c);
+  }
+
+  /** The same colors as in the lists of the plugin (Tone.of); an unknown status has none. */
+  function tone(status) {
+    if (/^(running|planning|working|verifying|reviewing|replanning)$/.test(status)) return 'tone-busy';
+    if (status === 'done') return 'tone-done';
+    if (/^(plan_review|paused|waiting)$/.test(status)) return 'tone-wait';
+    if (/^(failed|blocked)$/.test(status)) return 'tone-fail';
+    return '';
   }
 
   function renderNodes(c) {
@@ -175,7 +185,7 @@
     c.nodes.forEach(function (n) {
       var row = el('div', 'node' + (n.status === 'blocked' ? ' blocked' : ''));
       row.appendChild(el('span', null, n.n + '. ' + n.title));
-      row.appendChild(el('span', 'state', n.status + ' · ' + n.attempts));
+      row.appendChild(el('span', ('state ' + tone(n.status)).trim(), n.status + ' · ' + n.attempts));
       n.decisions.forEach(function (d) { row.appendChild(decisionButton(d)); });
       box.appendChild(row);
     });
