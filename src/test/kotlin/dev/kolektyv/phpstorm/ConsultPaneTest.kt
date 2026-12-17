@@ -12,7 +12,15 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
         answers += done
     }
 
-    override fun askConsult(projectId: String, question: String, done: (String?) -> Unit) {
+    private val agents = mutableListOf<(List<IdeAgent>) -> Unit>()
+    private val asked = mutableListOf<String?>()
+
+    override fun consultAgents(projectId: String, done: (List<IdeAgent>) -> Unit) {
+        agents += done
+    }
+
+    override fun askConsult(projectId: String, question: String, agent: IdeAgent?, shown: List<ConsultTurn>, done: (String?) -> Unit) {
+        asked += agent?.id
         sent += projectId to question
         results += done
     }
@@ -25,6 +33,7 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
     override fun tearDown() {
         try {
             I18n.override = null
+            CollectiveSettings.getInstance().consultant = ""
         } finally {
             super.tearDown()
         }
@@ -71,6 +80,28 @@ class ConsultPaneTest : BasePlatformTestCase(), ConsultHost {
         answers.last()("p1", ConsultState(Consultation("answered", listOf(ConsultTurn(1, "де права?", "тут")))))
         assertTrue(p.ask.isEnabled)
         assertTrue("тут" in p.answers.text)
+    }
+
+    fun testTheChosenAgentAnswersAndIsRemembered() {
+        val codex = IdeAgent("codex-acp", "Codex", listOf("x"))
+        val p = ConsultPane(this)
+        p.update(bound("p1"))
+        assertFalse("nothing to choose", p.who.isVisible)
+        p.agents()
+        agents.last()(listOf(codex))
+        assertTrue(p.who.isVisible)
+        assertNull("the Collective by default", p.who.selectedItem)
+        p.who.selectedItem = codex
+        p.question.text = "де?"
+        p.send()
+        assertEquals("codex-acp", asked.last())
+        p.update(bound("p2"))
+        assertNull("another project: its agents are not known yet", p.who.selectedItem)
+        p.agents()
+        agents.last()(listOf(codex))
+        assertEquals(codex, p.who.selectedItem)
+        agents.first()(emptyList())
+        assertTrue("a late answer about another project", p.who.isVisible)
     }
 
     private fun asking(): ConsultPane = ConsultPane(this).apply {
