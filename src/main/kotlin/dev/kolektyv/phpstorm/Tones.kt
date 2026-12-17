@@ -1,8 +1,10 @@
 package dev.kolektyv.phpstorm
 
+import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.JBColor
-import com.intellij.ui.dsl.listCellRenderer.listCellRenderer
+import com.intellij.ui.SimpleTextAttributes
 import java.awt.Color
+import javax.swing.JList
 import javax.swing.ListCellRenderer
 
 /** One color for one meaning in the whole plugin: what moves, what is finished, what waits for the user, what failed. */
@@ -22,11 +24,19 @@ enum class Tone(val id: String, val color: JBColor) {
             else -> null
         }
 
-        /** A task in a list: its status in the color, then the title. The renderer shows plain text. */
-        fun tasks(none: String): ListCellRenderer<TaskSummary?> = listCellRenderer(none) {
-            val tone = of(value.status)
-            text(value.status) { foreground = tone?.color ?: greyForeground }
-            text(value.title + (value.project?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""))
+        /**
+         * A task in a list: its status in the color, then the title. append() shows plain text, never HTML.
+         * Not listCellRenderer { } of the UI DSL: its rows (LcrRow, LcrTextInitParams) are experimental API.
+         */
+        fun tasks(none: String): ListCellRenderer<TaskSummary?> = object : ColoredListCellRenderer<TaskSummary?>() {
+            override fun customizeCellRenderer(l: JList<out TaskSummary?>, v: TaskSummary?, i: Int, selected: Boolean, focus: Boolean) {
+                if (v == null) {
+                    append(none)
+                    return
+                }
+                append(v.status, of(v.status)?.let { SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, it.color) } ?: SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                append("  " + v.title + (v.project?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""))
+            }
         }
     }
 }
