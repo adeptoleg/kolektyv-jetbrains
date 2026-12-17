@@ -9,10 +9,13 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
+import com.intellij.util.ui.HTMLEditorKitBuilder
+import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
 import java.awt.BorderLayout
 import javax.swing.DefaultComboBoxModel
 import javax.swing.JButton
+import javax.swing.JEditorPane
 import javax.swing.JPanel
 import javax.swing.Timer
 import javax.swing.event.AncestorEvent
@@ -50,11 +53,63 @@ object ConsultRules {
 
     fun mayAsk(text: String): Boolean = text.trim().length in 1..MAX_LENGTH
 
-    /** The newest question first. The text of a model is shown as it is: plain text, hidden characters made visible. */
+    /** The newest question first. Hidden characters are made visible; [AnswerHtml] shows the marks of Markdown as styles. */
     fun transcript(c: Consultation): String = c.talk.asReversed().mapIndexed { i, t ->
         val answer = t.answer ?: I18n.message(if (i == 0 && c.working) "consult.working" else "consult.failed")
         "» " + MarkdownText.visible(t.question) + (t.agent?.let { "  [IDE: ${MarkdownText.visible(it)}]" } ?: "") + "\n\n" + MarkdownText.visible(answer)
     }.joinToString("\n\n────────\n\n")
+}
+
+/**
+ * Pure: a text of a model as HTML for a Swing pane. Every character is escaped first, then only these marks become tags:
+ * a fenced block, `code`, **bold**, a heading and a list item. No links and no images: the text cannot load or open anything.
+ */
+object AnswerHtml {
+    /** The style sheet of the IDE does not always give the code its own font. */
+    private const val CODE = "<code style='font-family:monospaced'>"
+    private val FENCE = Regex("^\\s*(`{3,}|~{3,}).*$")
+    private val ITEM = Regex("^(\\s*)(?:[-*•]|(\\d+[.)]))\\s+(.*)$")
+    private val HEADING = Regex("^#{1,6}\\s+(.*)$")
+    private val MARKS = Regex("`([^`]+)`|\\*\\*(.+?)\\*\\*")
+
+    fun of(text: String): String = buildString {
+        var fence: String? = null
+        text.lines().forEach { l ->
+            val mark = FENCE.find(l)?.groupValues?.get(1)
+            val open = fence
+            when {
+                open != null && mark != null && mark.startsWith(open) -> fence = null
+                open != null -> append("<div>" + CODE).append(escape(l).replace(" ", "&nbsp;").ifEmpty { "&nbsp;" }).append("</code></div>")
+                mark != null -> fence = mark
+                else -> append(line(l))
+            }
+        }
+    }
+
+    private fun line(l: String): String {
+        HEADING.find(l)?.let { return "<div><b>${inline(it.groupValues[1])}</b></div>" }
+        ITEM.find(l)?.let {
+            val (indent, number, body) = it.destructured
+            return "<div style='margin-left:${8 + 8 * minOf(indent.length / 2, 4)}px'>${number.ifEmpty { "•" }} ${inline(body)}</div>"
+        }
+        return "<div>" + inline(l).ifBlank { "&nbsp;" } + "</div>"
+    }
+
+    private fun inline(l: String): String {
+        var from = 0
+        return buildString {
+            MARKS.findAll(l).forEach { m ->
+                append(escape(l.substring(from, m.range.first)))
+                val code = m.groups[1]
+                if (code != null) append(CODE).append(escape(code.value)).append("</code>")
+                else append("<b>").append(inline(m.groupValues[2])).append("</b>")
+                from = m.range.last + 1
+            }
+            append(escape(l.substring(from)))
+        }
+    }
+
+    private fun escape(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
 
 /** What the tab needs from the window ([CollectivePanel]). EDT. */
@@ -106,12 +161,17 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
     }
     private var filling = false
     internal val note = JBLabel().apply { putClientProperty("html.disable", true); border = JBUI.Borders.empty(2, 6) }
-    internal val answers = JBTextArea().apply {
+    internal val answers = JEditorPane().apply {
+        editorKit = HTMLEditorKitBuilder().withWordWrapViewFactory().build()
         isEditable = false
-        lineWrap = true
-        wrapStyleWord = true
+        isOpaque = false
+        putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
+        font = JBFont.label()
         border = JBUI.Borders.empty(6)
     }
+    /** The text that [answers] shows, before the marks became styles. */
+    internal var transcript = ""
+        private set
     /** Only while the consultant reads and the tab shows. */
     private val timer = Timer(TICK_MS) { tick() }
 
@@ -119,7 +179,8 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
         add(JPanel(BorderLayout()).apply {
             add(JBScrollPane(question), BorderLayout.CENTER)
             add(JPanel(BorderLayout()).apply {
-                add(SetupRow.buttons(ask, who), BorderLayout.WEST)
+                // the whole width: in WEST the row keeps its old width, and a choice that appears later is cut
+                add(SetupRow.buttons(ask, who), BorderLayout.NORTH)
                 add(note, BorderLayout.CENTER)
             }, BorderLayout.SOUTH)
         }, BorderLayout.NORTH)
@@ -231,8 +292,9 @@ class ConsultPane(private val panel: ConsultHost) : JPanel(BorderLayout()) {
         note.toolTipText = null
         val text = state.talk?.let(ConsultRules::transcript).orEmpty()
         // the same text is not set again: the selection and the scroll position stay
-        if (answers.text != text) {
-            answers.text = text
+        if (transcript != text) {
+            transcript = text
+            answers.text = "<html><body>" + AnswerHtml.of(text) + "</body></html>"
             answers.caretPosition = 0
         }
         buttons()

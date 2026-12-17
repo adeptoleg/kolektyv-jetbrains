@@ -38,6 +38,7 @@ automatic from the system language or chosen in the settings.</p>
       item of the plan and the filter «Being worked on now» (needs a current Kolektyv server).</li>
   <li>«Planning»: proposals of agents to the plan — read the whole change, then approve or reject it.</li>
   <li>Statuses have colors in every list and in the room of a task: in progress, finished, waits for you, failed.</li>
+  <li>Fixed: «Consultant» cut its button and the choice of who answers. Bold text, code and lists of an answer show as such.</li>
   <li>New tab «Consultant»: ask a short question about the code of the project. One model reads the main branch and
       answers, without a task and a plan (needs a current Kolektyv server).</li>
   <li>«Consultant»: Claude or Codex that you installed in the IDE can answer too. It only reads, in a copy of the last commit.</li>
