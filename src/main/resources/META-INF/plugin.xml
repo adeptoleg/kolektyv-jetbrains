@@ -15,7 +15,13 @@ repository and checks it itself. Decisions stay with you. This plugin brings the
   <li>approve or reject the plan, pause or resume a task, decide on a blocked step;</li>
   <li>file paths in the feed open the file at the line;</li>
   <li>notifications when a question, a plan or a blocked step waits for you;</li>
-  <li>each task in its own editor tab, with charts and project images; only the tasks of the open project.</li>
+  <li>each task in its own editor tab, with charts and project images; only the tasks of the open project;</li>
+  <li>«New task» with a choice of the work scheme and the models of its roles;</li>
+  <li>planning: what waits for you, the development plan of the project with the tasks of each item, search and filter;</li>
+  <li>knowledge and documentation: the project description, the map of the modules, the data models, the documents of the
+      project; lessons that the team learned and that wait for your decision;</li>
+  <li>read-only tools for the AI roles on the MCP server of the IDE (when you turn it on): new inspection problems of a
+      change and the usages of a symbol.</li>
 </ul>
 <p>The plugin needs Kolektyv running on your machine (the Kolektyv desktop app — one click «Connect») or a Kolektyv
 server of your own (URL and API token in <i>Settings → Tools → Kolektyv</i>). It talks only to that address; it sends
@@ -25,6 +31,9 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>«Planning»: search the development plan by words, an item key or a pull request number (needs a current Kolektyv
+      server); copy a link to an item.</li>
+  <li>«Planning»: show the whole plan, only the items that are not done, or only the items in progress.</li>
   <li>«Planning» is one tab: what waits for you, the development plan of the project with the tasks of each item, and the
       other tasks. Synchronize, change and approve the plan there.</li>
   <li>A folder that is no Kolektyv project: the tabs say so and offer the choice. The live folder of a project that

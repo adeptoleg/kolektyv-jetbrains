@@ -24,6 +24,8 @@ PhpStorm / IntelliJ plugin «Kolektyv» (id `dev.kolektyv.ide`): the room of the
 
 ## Rules
 
+- Marketplace texts are in `plugin.xml`, in English. A change that the user can see adds a line on top of `<change-notes>` in
+  the same pull request; a new capability also updates `<description>`. The release publishes both as they are in `main`.
 - User-facing text — only through `I18n.message(key)` with keys in `src/main/resources/messages/KolektyvBundle*.properties` (English base + 31 languages, same keys and placeholders — `I18nTest`); Ukrainian is the source of meaning. Code, identifiers, comments — English.
 - The token is a secret: store it in `PasswordSafe`, never in settings XML, logs or notifications.
 - Network calls never on the EDT: background thread / coroutine, UI updates via `invokeLater`.
