@@ -38,6 +38,29 @@ class ParsingTest {
         assertEquals("$0.50 / —", Decisions.spend(card))
     }
 
+    /** The revision of the plan that waits for the decision; a server that does not give it (older) leaves it unknown. */
+    @Test
+    fun parsesTheRevisionOfTheWaitingPlan() {
+        val card = { extra: String -> CollectiveJson.parseTaskCard(
+            """{"data":{"id":"t1","title":"T","status":"plan_review","spent_usd":0,"nodes":[],"open_questions":[]$extra}}""") }
+        assertEquals(3, card(""","plan_waits":{"plan_rev":3,"critic":"pending"}""").planRev)
+        assertEquals(0, card(""","plan_waits":{"plan_rev":0,"critic":null}""").planRev)
+        assertNull(card(""","plan_waits":null""").planRev)
+        assertNull(card("").planRev)
+        assertNull(CollectiveJson.parseTaskCard(sample("task.json")).planRev)
+    }
+
+    /** Approve / reject carry the revision of the shown plan; nothing else does, and an unknown revision is not invented. */
+    @Test
+    fun aDecisionAboutThePlanNamesTheShownPlan() {
+        assertEquals(mapOf("decision" to "approve", "reason" to "r", "plan_rev" to 3), Decisions.taskBody("approve", "r", 3))
+        assertEquals(mapOf("decision" to "reject", "reason" to "r", "plan_rev" to 0), Decisions.taskBody("reject", "r", 0))
+        assertEquals(mapOf("decision" to "approve", "reason" to "r"), Decisions.taskBody("approve", "r", null))
+        for (other in listOf("plan", "pause", "resume")) {
+            assertEquals(mapOf("decision" to other, "reason" to "r"), Decisions.taskBody(other, "r", 3))
+        }
+    }
+
     @Test
     fun parsesFeedPage() {
         val page = CollectiveJson.parseFeedPage(sample("events.json"))
