@@ -1460,7 +1460,8 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         runDecision(conn, key) { s ->
             if (decision !in Decisions.forTask(s.api.task(card.id).status)) staleDecision()
             s.ensure()
-            s.api.decideTask(card.id, decision, CollectiveApi.DEFAULT_REASON)
+            // the plan of the card that the user read, not of the one read just now: the server compares
+            s.api.decideTask(card.id, decision, CollectiveApi.DEFAULT_REASON, card.planRev)
         }
     }
 

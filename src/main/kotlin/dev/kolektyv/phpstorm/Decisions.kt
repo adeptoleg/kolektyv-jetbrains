@@ -22,6 +22,15 @@ object Decisions {
         else -> emptyList()
     }
 
+    /**
+     * The body of a task decision. Approve / reject name the plan that the user saw ([shownPlanRev], `plan_waits.plan_rev` of the
+     * shown card): the server refuses the decision when the plan changed since. An older server gives no revision and ignores the
+     * field, so it is sent only when the card had it; other decisions never carry it (the server refuses it there).
+     */
+    fun taskBody(decision: String, reason: String, shownPlanRev: Int?): Map<String, Any> =
+        mapOf<String, Any>("decision" to decision, "reason" to reason) +
+            (if (shownPlanRev != null && (decision == APPROVE || decision == REJECT)) mapOf("plan_rev" to shownPlanRev) else emptyMap())
+
     /** What a line of the tab «Planning» offers. A plan is approved in the room of the task, where the user reads it. */
     fun fromTree(status: String?): String? = forTask(status ?: "").firstOrNull { it == PLAN || it == PAUSE || it == RESUME }
 

@@ -55,6 +55,8 @@ data class TaskCard(
     val nodes: List<NodeInfo>,
     val openQuestions: List<Question>,
     val createdAt: String? = null,
+    /** `plan_waits.plan_rev`: the revision of the plan that waits for the decision; null — no plan waits, or an older server. */
+    val planRev: Int? = null,
 ) {
     val summary: TaskSummary get() = TaskSummary(id, title, status)
 }
@@ -162,6 +164,7 @@ object CollectiveJson {
             Question(q.str("id"), q.strOrNull("node_id"), q.str("asked_by"), q.str("body"), q.str("status"), q.strOrNull("created_at"))
         },
         createdAt = o.strOrNull("created_at"),
+        planRev = o.objOrNull("plan_waits")?.intOrNull("plan_rev"),
     )
 }
 

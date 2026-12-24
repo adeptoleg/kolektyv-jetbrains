@@ -34,6 +34,8 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>Approve and reject of a plan name the plan that you read: when the planner or the critic changed it meanwhile, the server
+      refuses and you read the new plan first (needs a current Kolektyv server; with an older one it works as before).</li>
   <li>Fixed: «Consultant» cut its button and the choice of who answers. Bold text, code and lists of an answer show as such.</li>
   <li>«Planning»: who works now — sessions and tasks, with the branch, the files and a warning about the same files; a mark on the
       item of the plan and the filter «Being worked on now» (needs a current Kolektyv server).</li>

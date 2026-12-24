@@ -376,7 +376,8 @@ class TaskRoomEditor(private val project: Project, private val file: TaskVirtual
             if (node == null) {
                 if (decision !in Decisions.forTask(now.status)) stale()
                 ensure()
-                api.decideTask(c.id, decision, CollectiveApi.DEFAULT_REASON)
+                // the plan of the card that the page showed, not of `now`: the server compares
+                api.decideTask(c.id, decision, CollectiveApi.DEFAULT_REASON, c.planRev)
             } else {
                 val n = now.nodes.firstOrNull { it.id == node.id } ?: stale()
                 if (decision !in Decisions.forNode(n.status)) stale()

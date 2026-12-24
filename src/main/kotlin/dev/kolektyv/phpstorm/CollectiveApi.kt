@@ -221,8 +221,9 @@ class CollectiveApi(
         return StepPage.parse(task, stepId, CollectiveJson.parseFeedPage(events).events)
     }
 
-    fun decideTask(taskId: String, decision: String, reason: String = DEFAULT_REASON) {
-        post("/api/v1/tasks/${seg(taskId)}/decision", mapOf("decision" to decision, "reason" to reason), OK)
+    /** [shownPlanRev] — the revision of the plan on the card that the user decided on, not of a card read after the click. */
+    fun decideTask(taskId: String, decision: String, reason: String = DEFAULT_REASON, shownPlanRev: Int? = null) {
+        post("/api/v1/tasks/${seg(taskId)}/decision", Decisions.taskBody(decision, reason, shownPlanRev), OK)
     }
 
     fun decideNode(nodeId: String, decision: String, reason: String = DEFAULT_REASON) {
