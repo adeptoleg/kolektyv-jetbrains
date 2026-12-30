@@ -364,7 +364,7 @@ class TaskRoomEditor(private val project: Project, private val file: TaskVirtual
         if (offered == null || decision !in offered) return
         val text = if (node == null) {
             I18n.message("confirm.task", Decisions.label(decision), decision, c.title)
-        } else I18n.message("confirm.node", Decisions.label(decision), decision, node.title)
+        } else Decisions.nodeQuestion(decision, node)
         if (Messages.showYesNoDialog(project, DialogText.plain(text), I18n.message("product.name"), Messages.getQuestionIcon()) != Messages.YES) return
         decisionsInFlight += key
         renderCard()
@@ -382,7 +382,8 @@ class TaskRoomEditor(private val project: Project, private val file: TaskVirtual
                 val n = now.nodes.firstOrNull { it.id == node.id } ?: stale()
                 if (decision !in Decisions.forNode(n.status)) stale()
                 ensure()
-                api.decideNode(node.id, decision, CollectiveApi.DEFAULT_REASON)
+                // the node that the page showed, not `n`: the server compares
+                api.decideNode(node, decision, CollectiveApi.DEFAULT_REASON)
             }
         }
     }

@@ -34,6 +34,9 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>Accept, retry and cancel of a node name the state that you read: when the node changed meanwhile, the server refuses and you
+      look at it again. If the check of the node was changed and waits for you, the question before accept and retry shows the new
+      check (needs a current Kolektyv server; with an older one it works as before).</li>
   <li>Approve and reject of a plan name the plan that you read: when the planner or the critic changed it meanwhile, the server
       refuses and you read the new plan first (needs a current Kolektyv server; with an older one it works as before).</li>
   <li>Fixed: «Consultant» cut its button and the choice of who answers. Bold text, code and lists of an answer show as such.</li>

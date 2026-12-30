@@ -31,6 +31,24 @@ object Decisions {
         mapOf<String, Any>("decision" to decision, "reason" to reason) +
             (if (shownPlanRev != null && (decision == APPROVE || decision == REJECT)) mapOf("plan_rev" to shownPlanRev) else emptyMap())
 
+    /**
+     * The body of a decision on the [shown] node. It names what the user saw: the occurrence of the status, and for accept / retry
+     * also the changed check that waits ([nodeQuestion] shows it). The server refuses a decision about anything else. What the
+     * card did not have (an older server) is not sent.
+     */
+    fun nodeBody(decision: String, reason: String, shown: NodeInfo): Map<String, Any> =
+        mapOf<String, Any>("decision" to decision, "reason" to reason) +
+            (shown.statusRev?.let { mapOf("status_rev" to it) } ?: emptyMap()) +
+            (shown.verifyRev?.takeIf { namesCheck(decision) }?.let { mapOf("verify_rev" to it) } ?: emptyMap())
+
+    /** The question before a decision on [node]: with the changed check, when the decision is about it too. */
+    fun nodeQuestion(decision: String, node: NodeInfo): String =
+        I18n.message("confirm.node", label(decision), decision, node.title) +
+            (if (node.verifyRev != null && namesCheck(decision)) "\n\n" + I18n.message("confirm.node_check", node.verifyCommand ?: "—") else "")
+
+    /** Retry approves the changed check, accept goes round it; cancel says nothing about it. */
+    private fun namesCheck(decision: String) = decision == ACCEPT || decision == RETRY
+
     /** What a line of the tab «Planning» offers. A plan is approved in the room of the task, where the user reads it. */
     fun fromTree(status: String?): String? = forTask(status ?: "").firstOrNull { it == PLAN || it == PAUSE || it == RESUME }
 

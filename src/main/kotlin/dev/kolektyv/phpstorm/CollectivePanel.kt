@@ -1470,12 +1470,13 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         val key = nodeKey(node.id)
         if (key in decisionsInFlight) return
         val conn = uiConn
-        if (!confirm(I18n.message("confirm.node", Decisions.label(decision), decision, node.title))) return
+        if (!confirm(Decisions.nodeQuestion(decision, node))) return
         runDecision(conn, key) { s ->
             val fresh = s.api.task(taskId).nodes.firstOrNull { it.id == node.id } ?: staleDecision()
             if (decision !in Decisions.forNode(fresh.status)) staleDecision()
             s.ensure()
-            s.api.decideNode(node.id, decision, CollectiveApi.DEFAULT_REASON)
+            // the node of the card that the user read, not `fresh`: the server compares
+            s.api.decideNode(node, decision, CollectiveApi.DEFAULT_REASON)
         }
     }
 
