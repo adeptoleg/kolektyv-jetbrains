@@ -33,7 +33,19 @@ data class TaskSummary(val id: String, val title: String, val status: String, va
     }
 }
 
-data class NodeInfo(val id: String, val title: String, val status: String, val attempts: Int)
+/**
+ * [statusRev]: `status_rev`, which occurrence of the status this is (a node can be `blocked` twice). [verifyRev]: `verify_rev`, the
+ * changed check [verifyCommand] that waits for the user. Null: nothing to name, or an older server.
+ */
+data class NodeInfo(
+    val id: String,
+    val title: String,
+    val status: String,
+    val attempts: Int,
+    val statusRev: String? = null,
+    val verifyRev: String? = null,
+    val verifyCommand: String? = null,
+)
 
 /** [createdAt]: ISO-8601 time of the question (`created_at`); null when the server does not send it. */
 data class Question(
@@ -157,7 +169,8 @@ object CollectiveJson {
         budgetUsd = o.objOrNull("limits")?.doubleOrNull("budget_usd"),
         nodes = o.arr("nodes").map { el ->
             val n = el.asJsonObject
-            NodeInfo(n.str("id"), n.str("title"), n.str("status"), n.intOrNull("attempts") ?: 0)
+            NodeInfo(n.str("id"), n.str("title"), n.str("status"), n.intOrNull("attempts") ?: 0,
+                n.strOrNull("status_rev"), n.strOrNull("verify_rev"), n.strOrNull("verify_command"))
         },
         openQuestions = o.arr("open_questions").map { el ->
             val q = el.asJsonObject

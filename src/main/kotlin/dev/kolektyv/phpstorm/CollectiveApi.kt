@@ -226,8 +226,9 @@ class CollectiveApi(
         post("/api/v1/tasks/${seg(taskId)}/decision", Decisions.taskBody(decision, reason, shownPlanRev), OK)
     }
 
-    fun decideNode(nodeId: String, decision: String, reason: String = DEFAULT_REASON) {
-        post("/api/v1/nodes/${seg(nodeId)}/decision", mapOf("decision" to decision, "reason" to reason), OK)
+    /** [shown] — the node on the card that the user decided on, not one read after the click. */
+    fun decideNode(shown: NodeInfo, decision: String, reason: String = DEFAULT_REASON) {
+        post("/api/v1/nodes/${seg(shown.id)}/decision", Decisions.nodeBody(decision, reason, shown), OK)
     }
 
     fun answer(questionId: String, answer: String) {
