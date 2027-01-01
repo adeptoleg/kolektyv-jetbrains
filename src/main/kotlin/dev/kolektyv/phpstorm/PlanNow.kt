@@ -80,8 +80,9 @@ object PlanNowRules {
     fun proposals(all: List<PlanProposal>): SideNode<RoadmapTarget>? = if (all.isEmpty()) null else SideNode(
         I18n.message("roadmap.proposals"), all.size.toString(), kind = SideNode.Kind.GROUP, key = "proposals", tone = Tone.WAIT, children = all.map { p ->
             SideNode(
-                line(p.why), p.error?.let { I18n.message("roadmap.stale", line(it)) } ?: line(p.by), RoadmapTarget.Offer(p),
-                p.changes.mapIndexed { i, c -> SideNode(line(c.title), op(c.op), RoadmapTarget.Offer(p), key = "change:$i") },
+                headline(p), p.error?.let { I18n.message("roadmap.stale", line(it)) } ?: line(p.why), RoadmapTarget.Offer(p),
+                // one change is in the headline already
+                if (p.changes.size < 2) emptyList() else p.changes.mapIndexed { i, c -> SideNode(line(c.title), op(c.op), RoadmapTarget.Offer(p), key = "change:$i") },
                 key = p.id, tone = if (p.error == null) Tone.WAIT else Tone.FAIL,
             )
         },
@@ -100,24 +101,68 @@ object PlanNowRules {
         return if (one.length > LINE) one.take(LINE).trimEnd() + "…" else one
     }
 
-    /** Everything that the approval puts into the plan, as headings with their text: the fields, the notes for the history and what changed meanwhile. */
-    private fun parts(p: PlanProposal): List<Pair<String?, String>> =
-        listOf(null to p.by + "\n\n" + p.why + (p.error?.let { "\n\n" + I18n.message("roadmap.stale", it) } ?: "")) + p.changes.mapIndexed { i, c ->
-            "${i + 1}. ${op(c.op)}" to (listOf(c.title) + c.fields.map(::field) + listOfNotNull(
-                c.notes.takeIf { it.isNotEmpty() }?.let { label("note") + ":\n" + it.joinToString("\n") },
-                c.moved.takeIf { it.isNotEmpty() }?.let { I18n.message("roadmap.moved", it.joinToString(", ", transform = ::label)) },
-            )).joinToString("\n\n")
+    /** What the proposal does to the plan, in one visible line: «Add: Payment · Change: Cart». */
+    fun headline(p: PlanProposal): String = line(whole(p))
+
+    private fun whole(p: PlanProposal): String =
+        p.changes.groupBy { it.op }.entries.joinToString(" · ") { (o, all) -> opening(o) + ": " + all.joinToString(", ") { it.title } }.ifEmpty { p.why }
+
+    private fun opening(op: String): String = op(op).replaceFirstChar(Char::uppercase)
+
+    /** The same text twice: for the page (Markdown, where nothing of the agent is markup but lists and bold) and for a plain dialog. */
+    private class Sheet(private val markdown: Boolean) {
+        private val out = StringBuilder()
+
+        fun head(level: Int, text: String) = part(if (markdown) "#".repeat(level) + " " + MarkdownText.line(text) else MarkdownText.visible(text))
+
+        fun text(text: String) = part(if (markdown) MarkdownText.prose(text) else MarkdownText.visible(text.trimEnd()))
+
+        fun field(name: String, text: String) {
+            val long = '\n' in text.trim() || text.length > LINE
+            val title = if (markdown) "**" + MarkdownText.line("$name:") + "**" else "$name:"
+            val body = if (markdown) MarkdownText.prose(text) else MarkdownText.visible(text.trimEnd())
+            part(title + (if (!long) " " else if (markdown) "\n\n" else "\n") + body)
         }
 
-    fun page(p: PlanProposal): Page =
-        Page(line(p.why), parts(p).joinToString("\n") { (head, text) -> (head?.let { "## $it\n\n" } ?: "") + MarkdownText.fenced(text) })
+        private fun part(s: String) {
+            out.append(s).append("\n\n")
+        }
+
+        override fun toString() = out.toString().trimEnd() + "\n"
+    }
+
+    /** Everything that the approval puts into the plan: what changes, why, the fields, the notes for the history and what changed meanwhile. */
+    private fun sheet(p: PlanProposal, markdown: Boolean): String = Sheet(markdown).apply {
+        head(1, whole(p))
+        field(I18n.message("roadmap.why"), p.why)
+        field(I18n.message("roadmap.from"), p.by)
+        p.error?.let { text("⚠ " + I18n.message("roadmap.stale", it)) }
+        p.changes.forEachIndexed { i, c ->
+            if (p.changes.size > 1) head(2, "${i + 1}. ${opening(c.op)}: ${c.title}")
+            if (c.moved.isNotEmpty()) text("⚠ " + I18n.message("roadmap.moved", c.moved.joinToString(", ", transform = ::label)))
+            for (f in c.fields) {
+                if (c.op == "add" && f.field == "title") continue   // it is in the heading
+                if (c.op == "add" && f.old.isEmpty()) {
+                    if (f.field == "summary") text(f.new) else field(label(f.field), value(f.field, f.new))
+                    continue
+                }
+                head(3, label(f.field) + (if (f.part) " (…)" else ""))
+                field(I18n.message("roadmap.before"), value(f.field, f.old))
+                field(I18n.message("roadmap.after"), value(f.field, f.new))
+            }
+            if (c.notes.isNotEmpty()) field(label("note"), c.notes.joinToString("\n"))
+        }
+    }.toString()
+
+    fun page(p: PlanProposal): Page = Page(headline(p), sheet(p, markdown = true))
 
     /** The same as plain text for the dialog of the approval. */
-    fun text(p: PlanProposal): String = MarkdownText.visible(parts(p).joinToString("\n\n\n") { (head, text) -> listOfNotNull(head, text).joinToString("\n\n") })
+    fun text(p: PlanProposal): String = sheet(p, markdown = false)
 
-    private fun field(f: ProposedField): String {
-        fun side(sign: String, text: String) = (if (f.field == "status") RoadmapRules.status(text) else text).lines().joinToString("\n") { "$sign $it" }
-        return label(f.field) + (if (f.part) " (…)" else "") + ":" + (if (f.old.isEmpty()) "" else "\n" + side("−", f.old)) + (if (f.new.isEmpty()) "" else "\n" + side("+", f.new))
+    private fun value(field: String, text: String): String = when {
+        field == "status" && text.isNotEmpty() -> RoadmapRules.status(text)
+        field == "parent" && text.isEmpty() -> I18n.message("roadmap.top")
+        else -> text.ifEmpty { "—" }
     }
 
     private fun label(field: String): String = when (field) {
@@ -154,7 +199,7 @@ class ProposalBanner : EditorNotificationProvider {
         }
         return Function { editor ->
             EditorNotificationPanel(editor, if (p.error == null) EditorNotificationPanel.Status.Info else EditorNotificationPanel.Status.Warning).apply {
-                text = p.error?.let { I18n.message("roadmap.stale", PlanNowRules.line(it)) } ?: I18n.message("roadmap.confirm_proposal", PlanNowRules.line(p.why))
+                text = p.error?.let { I18n.message("roadmap.stale", PlanNowRules.line(it)) } ?: I18n.message("roadmap.confirm_proposal", PlanNowRules.headline(p))
                 if (p.error == null) createActionLabel(I18n.message("knowledge.promote")) { decide(true) }
                 createActionLabel(I18n.message("knowledge.reject")) { decide(false) }
             }

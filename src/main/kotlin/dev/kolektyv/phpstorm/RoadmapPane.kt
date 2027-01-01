@@ -353,7 +353,7 @@ class RoadmapPane(
         state.map?.proposals.orEmpty().forEach { p ->
             add(JBMenuItem("").apply {
                 putClientProperty("html.disable", true)
-                text = PlanNowRules.line(p.why)
+                text = PlanNowRules.headline(p)
                 addActionListener { openOffer(p) }
             })
         }
@@ -382,7 +382,7 @@ class RoadmapPane(
 
     /** What the user wrote about a rejection, maybe nothing; null — cancelled. */
     private fun rejection(p: PlanProposal): String? =
-        dialogs.reason(I18n.message("roadmap.reject_proposal", PlanNowRules.line(p.why)), I18n.message("roadmap.proposals"), true)
+        dialogs.reason(I18n.message("roadmap.reject_proposal", PlanNowRules.headline(p)), I18n.message("roadmap.proposals"), true)
 
     private fun seen(): Seen? = projectId?.let { Seen(turn, it, state.map?.active?.version ?: 0) }
 
@@ -404,7 +404,7 @@ class RoadmapPane(
         val from = seen() ?: return
         if (p.id in deciding) return
         val note = if (approved) {
-            if (!dialogs.approve(I18n.message("roadmap.confirm_proposal", PlanNowRules.line(p.why)), PlanNowRules.text(p))) return
+            if (!dialogs.approve(I18n.message("roadmap.confirm_proposal", PlanNowRules.headline(p)), PlanNowRules.text(p))) return
             ""
         } else {
             rejection(p) ?: return

@@ -373,21 +373,21 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
             listOf(ProposedChange("update", "Оплата", listOf(ProposedField("status", "active", "done", false)), listOf("чому"), emptyList())))
         answers.last()("p1", RoadmapState(withDraft.map!!.copy(proposals = listOf(offer(null)))))
         assertEquals("the draft and the proposal wait", 2, titles.last())
-        p.pick("Злито #5")
+        p.pick("Змінити: Оплата")
         press(p, "Схвалити")
-        assertTrue(approvals.single(), "− в роботі\n+ зроблено" in approvals.single() && "чому" in approvals.single())
+        assertTrue(approvals.single(), "Зараз: в роботі\n\nБуде: зроблено" in approvals.single() && "чому" in approvals.single())
         val body = sent()
         assertTrue(body, "/projects/p1/roadmap/proposals/pr1/decision" in body && "\"decision\":\"approve\"" in body && "\"version\":21" in body)
 
         actions.last()(null)
         answers.last()("p1", RoadmapState(withDraft.map!!.copy(proposals = listOf(offer(null).copy(changes = listOf(ProposedChange("remove", "Зайвий пункт", emptyList(), emptyList(), emptyList())))))))
-        p.pick("Зайвий пункт")
+        p.pick("Прибрати: Зайвий пункт")
         press(p, "Відхилити")
         assertTrue("a line of a change is about its proposal, not about the draft", "/roadmap/proposals/pr1/decision" in sent())
 
         actions.last()(null)
         answers.last()("p1", RoadmapState(ready.map!!.copy(proposals = listOf(offer("пункту вже немає")))))
-        p.pick("Злито #5")
+        p.pick("Змінити: Оплата")
         assertFalse("Схвалити" in p.shownButtons())
         press(p, "Відхилити")
         assertTrue("\"decision\":\"reject\"" in sent())
@@ -403,7 +403,7 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         answers.last()("p1", RoadmapState(ready.map!!.copy(proposals = listOf(offer()))))
         assertTrue("nothing is selected", "Пропозиції до плану" in p.shownButtons())
         press(p, "Пропозиції до плану")
-        assertTrue(pages.last().text, "+ зроблено" in pages.last().text)
+        assertTrue(pages.last().text, "**Буде:** зроблено" in pages.last().text)
         var closed = 0
         offers.last().decide(true) { closed++ }
         assertTrue(sent(), "/projects/p1/roadmap/proposals/pr1/decision" in sent() && "\"decision\":\"approve\"" in sent() && "\"version\":21" in sent())
@@ -420,7 +420,7 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertEquals(1, closed)
         assertEquals("the plan is read again after every answer", before + 2, answers.size)
 
-        p.pick("Злито #5")
+        p.pick("Змінити: Оплата")
         assertFalse("the decision itself is there", "Пропозиції до плану" in p.shownButtons())
         answers.last()("p1", ready)
         assertFalse("nothing waits", "Пропозиції до плану" in p.shownButtons())
@@ -450,7 +450,7 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
             p.bind("p1")
             answers.last()("p1", state)
             press(p, "Пропозиції до плану")
-            p.pick("Злито #5")
+            p.pick("Змінити: Оплата")
             val page = { offers.last().decide(true) {} }
             val tab = { force(p, "Відхилити") }   // past the disabled button: the rule is not only in the look
             val (first, second) = if (pageFirst) page to tab else tab to page
@@ -472,7 +472,7 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         p.bind("p1")
         answers.last()("p1", RoadmapState(ready.map!!.copy(proposals = listOf(offer()))))
         press(p, "Пропозиції до плану")
-        p.pick("Злито #5")
+        p.pick("Змінити: Оплата")
         whileAsked = { whileAsked = {}; offers.last().decide(true) {} }
         press(p, "Відхилити")
         assertEquals(1, actions.size)

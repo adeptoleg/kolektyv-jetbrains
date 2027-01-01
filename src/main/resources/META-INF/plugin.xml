@@ -34,7 +34,8 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
-  <li>«Planning»: a button opens the proposals of agents to the plan, and the open proposal has Approve and Reject above its text.</li>
+  <li>«Planning»: a button opens the proposals of agents to the plan, and the open proposal has Approve and Reject above its text.
+      A proposal says first what it changes in the plan, then why; its text reads as text, with «now» and «after» for a change.</li>
   <li>Accept, retry and cancel of a node name the state that you read: when the node changed meanwhile, the server refuses and you
       look at it again. If the check of the node was changed and waits for you, the question before accept and retry shows the new
       check (needs a current Kolektyv server; with an older one it works as before).</li>
