@@ -7,8 +7,8 @@ import com.intellij.mcpserver.project
 import kotlinx.coroutines.currentCoroutineContext
 
 /**
- * The tools of this IDE for the roles of the Collective, on the MCP server of the IDE. Both only read: no window opens,
- * no file changes. The Collective calls them for a project that the user has open already.
+ * The tools of this IDE for the Collective, on the MCP server of the IDE. Inspections and usages only read, for a project
+ * that is open. `kolektyv_open_project` opens a window, and only for a project that the user opened here before.
  */
 class IdeToolset : McpToolset {
     @McpTool(name = "kolektyv_inspect")
@@ -33,4 +33,13 @@ class IdeToolset : McpToolset {
         @McpDescription("The name of the symbol, without $") name: String,
         @McpDescription("1-based line of the declaration, when the file declares the name more than once; 0 — any") line: Int = 0,
     ): String = IdeTools.json(IdeTools.usages(currentCoroutineContext().project, path, name, line))
+
+    @McpTool(name = "kolektyv_open_project")
+    @McpDescription(
+        "Opens the main folder of a project in its own window, without a question. Only a folder from the recent projects of this IDE " +
+            "that the user trusts. Answers with `state`: open (was open), opened, unknown, untrusted, missing, failed.",
+    )
+    suspend fun kolektyvOpenProject(
+        @McpDescription("Absolute path of the project folder") path: String,
+    ): String = IdeTools.json(mapOf("state" to MainFolder.open(path)))
 }

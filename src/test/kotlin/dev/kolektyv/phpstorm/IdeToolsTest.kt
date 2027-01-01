@@ -121,12 +121,32 @@ class IdeToolsTest : BasePlatformTestCase() {
         assertEquals(mapOf("big.php" to "too large"), skipped)
     }
 
-    fun testTheMcpServerOfTheIdeOffersBothTools() {
+    fun testTheMcpServerOfTheIdeOffersTheTools() {
         val tools = com.intellij.mcpserver.McpToolsProvider.EP.extensionList.flatMap { it.getTools() }.map { it.descriptor }
             .filter { it.name.startsWith("kolektyv_") }.associateBy { it.name }
-        assertEquals(setOf("kolektyv_inspect", "kolektyv_usages"), tools.keys)
+        assertEquals(setOf("kolektyv_inspect", "kolektyv_usages", "kolektyv_open_project"), tools.keys)
+        assertEquals(setOf("path"), tools.getValue("kolektyv_open_project").inputSchema.requiredProperties - "projectPath")
         assertEquals(setOf("path", "name"), tools.getValue("kolektyv_usages").inputSchema.requiredProperties - "projectPath")
         assertEquals(setOf("paths", "before", "after"), tools.getValue("kolektyv_inspect").inputSchema.requiredProperties - "projectPath")
+    }
+
+    fun testOnlyAKnownTrustedFolderOpens() {
+        val task = "/home/u/.local/share/collective/worktrees/01m8j32cp4jv1wtsgyq34gkfhq/_task"
+        val recent = listOf("/p/shop", "/p/gone", "/p/strange", task)
+        val why = { path: String -> MainFolder.refusal(path, recent, { it != "/p/gone" }, { it != "/p/strange" }) }
+        assertNull(why("/p/shop"))
+        assertNull("a slash at the end is the same folder", why("/p/shop/"))
+        assertEquals("unknown", why("/p/shop2"))
+        assertEquals("unknown", why("/p"))
+        assertEquals("unknown", why(""))
+        assertEquals("a folder of a task, also a recent one", "unknown", why(task))
+        assertEquals("missing", why("/p/gone"))
+        assertEquals("untrusted", why("/p/strange"))
+    }
+
+    fun testAnOpenProjectIsNotOpenedAgain() {
+        assertEquals("open", kotlinx.coroutines.runBlocking { MainFolder.open(project.basePath!!) })
+        assertEquals("unknown", kotlinx.coroutines.runBlocking { MainFolder.open("/no/such/project") })
     }
 
     fun testTaskFoldersAreFoundInTheRecentProjects() {
