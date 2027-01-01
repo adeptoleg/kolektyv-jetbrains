@@ -18,7 +18,7 @@ repository and checks it itself. Decisions stay with you. This plugin brings the
   <li>each task in its own editor tab, with charts and project images; only the tasks of the open project;</li>
   <li>«New task» with a choice of the work scheme and the models of its roles;</li>
   <li>planning: what waits for you, the development plan of the project with the tasks of each item, search and filter, who works now,
-      the proposals of agents;</li>
+      the proposals of agents, which you approve or reject;</li>
   <li>«Consultant»: a short question about the code, answered by one read-only model session or by your own Claude or Codex agent of the IDE;</li>
   <li>knowledge and documentation: the project description, the map of the modules, the data models, the documents of the
       project; lessons that the team learned and that wait for your decision;</li>
@@ -34,6 +34,7 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>«Planning»: a button opens the proposals of agents to the plan, and the open proposal has Approve and Reject above its text.</li>
   <li>Accept, retry and cancel of a node name the state that you read: when the node changed meanwhile, the server refuses and you
       look at it again. If the check of the node was changed and waits for you, the question before accept and retry shows the new
       check (needs a current Kolektyv server; with an older one it works as before).</li>
@@ -82,6 +83,7 @@ automatic from the system language or chosen in the settings.</p>
         <editorTabTitleProvider implementation="dev.kolektyv.phpstorm.TaskTabTitleProvider"/>
         <editorNotificationProvider implementation="dev.kolektyv.phpstorm.KnowledgeBanner"/>
         <editorNotificationProvider implementation="dev.kolektyv.phpstorm.LessonBanner"/>
+        <editorNotificationProvider implementation="dev.kolektyv.phpstorm.ProposalBanner"/>
         <toolWindow id="Kolektyv" anchor="right" factoryClass="dev.kolektyv.phpstorm.CollectiveToolWindowFactory"/>
         <applicationService serviceImplementation="dev.kolektyv.phpstorm.CollectiveSettings"/>
         <applicationConfigurable parentId="tools" id="dev.kolektyv.phpstorm.settings"

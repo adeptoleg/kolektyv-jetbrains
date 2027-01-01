@@ -63,6 +63,9 @@ interface RoadmapDialogs {
     fun error(text: String)
 
     fun page(page: Page)
+
+    /** The page of a proposal with its decision above the text. */
+    fun offer(page: Page, offer: ProposalPage)
 }
 
 private class IdeRoadmapDialogs(private val project: Project) : RoadmapDialogs {
@@ -82,6 +85,8 @@ private class IdeRoadmapDialogs(private val project: Project) : RoadmapDialogs {
     override fun error(text: String) = Messages.showErrorDialog(project, DialogText.plain(text), I18n.message("product.name"))
 
     override fun page(page: Page) = StructurePages.open(project, page)
+
+    override fun offer(page: Page, offer: ProposalPage) = StructurePages.open(project, page, offer)
 }
 
 /**
@@ -114,6 +119,8 @@ class RoadmapPane(
     private var picked: RoadmapTarget? = null
     /** An action is on its way: no second one. */
     private var busy = false
+    /** Proposals whose decision from a page is on its way: a second press sends nothing. */
+    private val deciding = mutableSetOf<String>()
     /** Only the newest request is shown. */
     private var asked = 0
     private var ticks = 0
@@ -124,6 +131,8 @@ class RoadmapPane(
     private val sync = JButton(I18n.message("roadmap.sync")).apply { addActionListener { syncMenu() } }
     private val approve = JButton(I18n.message("knowledge.promote")).apply { addActionListener { decide("promote") } }
     private val reject = JButton(I18n.message("knowledge.reject")).apply { addActionListener { decide("reject") } }
+    /** The way to the proposals while none is selected: the decision stands above the page that it opens. */
+    private val offers = JButton(I18n.message("roadmap.proposals")).apply { addActionListener { offersMenu() } }
     private val add = JButton(I18n.message("roadmap.add")).apply { addActionListener { edit(null, RoadmapForm(parent = selected()?.key)) } }
     private val change = JButton(I18n.message("roadmap.edit")).apply { addActionListener { selected()?.let { edit(it, RoadmapForm.of(it)) } } }
     private val mark = JButton().apply { addActionListener { selected()?.let { i -> i.suggest?.let { send(mapOf("op" to "update", "key" to i.key, "status" to it)) } } } }
@@ -158,12 +167,12 @@ class RoadmapPane(
     /** Only the answer to the newest search is shown. */
     private var searched = 0
     private val link = JButton(I18n.message("roadmap.copy_link")).apply { addActionListener { copyLink() } }
-    private val all = listOf(choose, sync, approve, reject, add, change, mark, task, remove, link, control, room)
+    private val all = listOf(choose, offers, sync, approve, reject, add, change, mark, task, remove, link, control, room)
     internal val tree = SideTree<RoadmapTarget>("", doubleClick = true, onSelect = { picked = it; buttons() }) {
         when (it) {
             is RoadmapTarget.Item -> dialogs.page(RoadmapRules.page(it.item))
             is RoadmapTarget.Now -> dialogs.page(PlanNowRules.page(it.work))
-            is RoadmapTarget.Offer -> dialogs.page(PlanNowRules.page(it.proposal))
+            is RoadmapTarget.Offer -> openOffer(it.proposal)
             is RoadmapTarget.Work -> if (it.task.step == null) panel.openTask(it.task) else panel.openStep(it.task, it.task.step)
         }
     }
@@ -303,6 +312,7 @@ class RoadmapPane(
         val p = offer()
         reject.isVisible = p != null || (m?.draft != null && !m.collecting)
         approve.isVisible = reject.isVisible && p?.error == null
+        offers.isVisible = p == null && !m?.proposals.isNullOrEmpty()
         add.isVisible = m != null
         change.isVisible = i != null
         mark.isVisible = i?.suggest != null
@@ -315,7 +325,7 @@ class RoadmapPane(
         decision?.let { control.text = Decisions.label(it) }
         room.isVisible = work() != null
         choose.isVisible = side.choose
-        (all - setOf(control, room, choose, link)).forEach { it.isEnabled = !busy }
+        (all - setOf(control, room, choose, link, offers)).forEach { it.isEnabled = !busy }
     }
 
     private fun syncMenu() {
@@ -331,6 +341,38 @@ class RoadmapPane(
         }
         menu.show(sync, 0, sync.height)
     }
+
+    private fun offersMenu() {
+        val waiting = state.map?.proposals.orEmpty()
+        waiting.singleOrNull()?.let { return openOffer(it) }
+        val menu = JBPopupMenu()
+        waiting.forEach { p -> menu.add(JBMenuItem(PlanNowRules.line(p.why)).apply { addActionListener { openOffer(p) } }) }
+        menu.show(offers, 0, offers.height)
+    }
+
+    /** The page lives longer than the selection, even longer than the project of this window: it keeps its own project and server. */
+    private fun openOffer(p: PlanProposal) {
+        val id = projectId ?: return
+        val server = ServerOrigin.of(CollectiveSettings.getInstance().serverUrl)
+        dialogs.offer(PlanNowRules.page(p), ProposalPage(p) { approved, done -> decidePage(id, server, p, approved, done) })
+    }
+
+    /** The user has the whole text on the page: an approval asks nothing more. It does not wait for another action of the tab. */
+    private fun decidePage(id: String, server: String?, p: PlanProposal, approved: Boolean, done: () -> Unit) {
+        if (p.id in deciding) return
+        val note = if (approved) "" else rejection(p) ?: return
+        if (id != projectId || server != ServerOrigin.of(CollectiveSettings.getInstance().serverUrl)) return dialogs.error(I18n.message("knowledge.other_server"))
+        if (!deciding.add(p.id)) return
+        panel.changeRoadmap(id, { api, of -> api.decideProposal(of, p.id, if (approved) "approve" else "reject", p.version, note) }) { failure ->
+            deciding -= p.id
+            if (failure == null) done() else dialogs.error(failure)
+            load()
+        }
+    }
+
+    /** What the user wrote about a rejection, maybe nothing; null — cancelled. */
+    private fun rejection(p: PlanProposal): String? =
+        dialogs.reason(I18n.message("roadmap.reject_proposal", PlanNowRules.line(p.why)), I18n.message("roadmap.proposals"), true)
 
     private fun seen(): Seen? = projectId?.let { Seen(turn, it, state.map?.active?.version ?: 0) }
 
@@ -350,12 +392,11 @@ class RoadmapPane(
     /** An approval changes the plan at once: the question stands with the whole proposal. */
     private fun decide(p: PlanProposal, approved: Boolean) {
         val from = seen() ?: return
-        val why = PlanNowRules.line(p.why)
         val note = if (approved) {
-            if (!dialogs.approve(I18n.message("roadmap.confirm_proposal", why), PlanNowRules.text(p))) return
+            if (!dialogs.approve(I18n.message("roadmap.confirm_proposal", PlanNowRules.line(p.why)), PlanNowRules.text(p))) return
             ""
         } else {
-            dialogs.reason(I18n.message("roadmap.reject_proposal", why), I18n.message("roadmap.proposals"), true) ?: return
+            rejection(p) ?: return
         }
         act(from, { api, id -> api.decideProposal(id, p.id, if (approved) "approve" else "reject", p.version, note) })
     }

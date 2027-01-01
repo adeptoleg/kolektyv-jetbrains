@@ -46,6 +46,14 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
     override fun page(page: Page) {
         pages += page
     }
+
+    private val offers = mutableListOf<ProposalPage>()
+
+    override fun offer(page: Page, offer: ProposalPage) {
+        pages += page
+        offers += offer
+    }
+
     private val titles = mutableListOf<Int>()
 
     override fun loadRoadmap(done: (String, RoadmapState) -> Unit) {
@@ -383,6 +391,70 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertFalse("Схвалити" in p.shownButtons())
         press(p, "Відхилити")
         assertTrue("\"decision\":\"reject\"" in sent())
+    }
+
+    private fun offer(id: String = "pr1", error: String? = null) = PlanProposal(id, "adepto", "Злито #5", 21, error,
+        listOf(ProposedChange("update", "Оплата", listOf(ProposedField("status", "active", "done", false)), listOf("чому"), emptyList())))
+
+    /** 2027-01-01: the proposal was in the tree, and nothing in the tab or on its page approved it. */
+    fun testAProposalIsApprovedWithoutSelectingItsLine() {
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", RoadmapState(ready.map!!.copy(proposals = listOf(offer()))))
+        assertTrue("nothing is selected", "Пропозиції до плану" in p.shownButtons())
+        press(p, "Пропозиції до плану")
+        assertTrue(pages.last().text, "+ зроблено" in pages.last().text)
+        var closed = 0
+        offers.last().decide(true) { closed++ }
+        assertTrue(sent(), "/projects/p1/roadmap/proposals/pr1/decision" in sent() && "\"decision\":\"approve\"" in sent() && "\"version\":21" in sent())
+        assertEquals("the server did not answer yet", 0, closed)
+        offers.last().decide(true) { closed++ }
+        assertEquals("a second press sends nothing", 1, actions.size)
+        val before = answers.size
+        actions.last()("Пункт уже змінився")
+        assertEquals("a refused decision stays open", 0, closed)
+        assertEquals(listOf("Пункт уже змінився"), errors)
+        offers.last().decide(false) { closed++ }
+        assertTrue("\"decision\":\"reject\"" in sent())
+        actions.last()(null)
+        assertEquals(1, closed)
+        assertEquals("the plan is read again after every answer", before + 2, answers.size)
+
+        p.pick("Злито #5")
+        assertFalse("the decision itself is there", "Пропозиції до плану" in p.shownButtons())
+        answers.last()("p1", ready)
+        assertFalse("nothing waits", "Пропозиції до плану" in p.shownButtons())
+    }
+
+    fun testThePageOfAnotherProjectDecidesNothing() {
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", RoadmapState(ready.map!!.copy(proposals = listOf(offer()))))
+        press(p, "Пропозиції до плану")
+        p.bind("p2")
+        offers.last().decide(true) { fail("nothing was decided") }
+        assertEquals(0, actions.size)
+        assertEquals(1, errors.size)
+    }
+
+    fun testTheDecisionStandsAboveThePageUntilItIsMade() {
+        fun labels(file: com.intellij.openapi.vfs.VirtualFile): List<String>? {
+            val editor = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(file, false).first()
+            val panel = ProposalBanner().collectNotificationData(project, file)?.apply(editor) ?: return null
+            return com.intellij.util.ui.UIUtil.findComponentsOfType(panel as javax.swing.JComponent, com.intellij.ui.HyperlinkLabel::class.java).map { it.text }.filter { it.isNotBlank() }
+        }
+        var made: (() -> Unit)? = null
+        fun file(p: PlanProposal): com.intellij.openapi.vfs.VirtualFile {
+            StructurePages.open(project, PlanNowRules.page(p), ProposalPage(p) { _, done -> made = done })
+            return com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFiles.last { it.getUserData(ProposalPage.KEY)?.proposal === p }
+        }
+        val fresh = file(offer())
+        assertEquals(listOf("Схвалити", "Відхилити"), labels(fresh))
+        assertEquals("it does not fit the plan any more", listOf("Відхилити"), labels(file(offer("pr2", "пункту вже немає"))))
+        fresh.getUserData(ProposalPage.KEY)!!.decide(true) { fresh.putUserData(ProposalPage.KEY, null) }
+        assertNotNull(labels(fresh))
+        made!!()
+        assertNull(labels(fresh))
     }
 
     /** Review of #26: the last change of a long proposal can be read while the question is open. */

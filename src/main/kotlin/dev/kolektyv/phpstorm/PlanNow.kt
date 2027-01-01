@@ -1,6 +1,15 @@
 package dev.kolektyv.phpstorm
 
 import com.google.gson.JsonObject
+import com.intellij.openapi.fileEditor.FileEditor
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Key
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.ui.EditorNotificationPanel
+import com.intellij.ui.EditorNotificationProvider
+import com.intellij.ui.EditorNotifications
+import java.util.function.Function
+import javax.swing.JComponent
 
 /** Somebody who changes the same [files] as the line that has this overlap. */
 data class WorkOverlap(val with: String, val files: List<String>)
@@ -122,4 +131,33 @@ object PlanNowRules {
         if (w.files.isNotEmpty()) append("\n## ").append(I18n.message("roadmap.files")).append("\n\n").append(MarkdownText.fenced(w.files.joinToString("\n")))
         w.overlaps.forEach { append("\n").append(MarkdownText.fenced(I18n.message("roadmap.overlap", it.with) + "\n" + it.files.joinToString("\n"))) }
     })
+}
+
+/**
+ * The decision about the open page of [proposal]. [decide] gets `true` for an approval and calls its second argument (EDT)
+ * when the server accepted the decision; a cancelled question or a failure leaves the page as it is.
+ */
+class ProposalPage(val proposal: PlanProposal, val decide: (Boolean, () -> Unit) -> Unit) {
+    companion object {
+        val KEY: Key<ProposalPage> = Key.create("kolektyv.proposal")
+    }
+}
+
+/** «Approve» / «Reject» above the whole text of a proposal; one that does not fit the plan any more can only be rejected. */
+class ProposalBanner : EditorNotificationProvider {
+    override fun collectNotificationData(project: Project, file: VirtualFile): Function<in FileEditor, out JComponent?>? {
+        val page = file.getUserData(ProposalPage.KEY) ?: return null
+        val p = page.proposal
+        fun decide(approved: Boolean) = page.decide(approved) {
+            file.putUserData(ProposalPage.KEY, null)
+            EditorNotifications.getInstance(project).updateNotifications(file)
+        }
+        return Function { editor ->
+            EditorNotificationPanel(editor, if (p.error == null) EditorNotificationPanel.Status.Info else EditorNotificationPanel.Status.Warning).apply {
+                text = p.error?.let { I18n.message("roadmap.stale", PlanNowRules.line(it)) } ?: I18n.message("roadmap.confirm_proposal", PlanNowRules.line(p.why))
+                if (p.error == null) createActionLabel(I18n.message("knowledge.promote")) { decide(true) }
+                createActionLabel(I18n.message("knowledge.reject")) { decide(false) }
+            }
+        }
+    }
 }
