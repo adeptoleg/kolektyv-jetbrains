@@ -426,6 +426,18 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertFalse("nothing waits", "Пропозиції до плану" in p.shownButtons())
     }
 
+    fun testTheChoiceOfAProposalShowsItsTextAsItIs() {
+        val p = pane()
+        p.bind("p1")
+        val evil = offer("pr2").copy(why = "<html><img src='http://127.0.0.1/x'>")
+        answers.last()("p1", RoadmapState(ready.map!!.copy(proposals = listOf(offer(), evil))))
+        val items = p.offersChoice().components.filterIsInstance<javax.swing.JMenuItem>()
+        assertEquals(2, items.size)
+        assertNull("not HTML", items[1].getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey))
+        items[1].doClick()
+        assertEquals("pr2", offers.last().proposal.id)
+    }
+
     fun testThePageOfAnotherProjectDecidesNothing() {
         val p = pane()
         p.bind("p1")

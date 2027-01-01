@@ -343,11 +343,19 @@ class RoadmapPane(
     }
 
     private fun offersMenu() {
-        val waiting = state.map?.proposals.orEmpty()
-        waiting.singleOrNull()?.let { return openOffer(it) }
-        val menu = JBPopupMenu()
-        waiting.forEach { p -> menu.add(JBMenuItem(PlanNowRules.line(p.why)).apply { addActionListener { openOffer(p) } }) }
-        menu.show(offers, 0, offers.height)
+        state.map?.proposals?.singleOrNull()?.let { return openOffer(it) }
+        offersChoice().show(offers, 0, offers.height)
+    }
+
+    /** Agents wrote these lines: Swing must not read one as HTML, so the property comes before the text. */
+    internal fun offersChoice(): JBPopupMenu = JBPopupMenu().apply {
+        state.map?.proposals.orEmpty().forEach { p ->
+            add(JBMenuItem("").apply {
+                putClientProperty("html.disable", true)
+                text = PlanNowRules.line(p.why)
+                addActionListener { openOffer(p) }
+            })
+        }
     }
 
     /** The page lives longer than the selection, even longer than the project of this window: it keeps its own project and server. */
