@@ -65,10 +65,13 @@ object StructurePages {
         MarkdownText.fenced((listOf(m.name, m.table, "") + m.columns + (if (m.relations.isEmpty()) emptyList() else listOf("") + m.relations)).joinToString("\n")),
     )
 
-    /** EDT. */
-    fun open(project: Project, page: Page) {
+    /** EDT. [offer] — the page is a proposal to the plan: its decision stands above the text ([ProposalBanner]). */
+    fun open(project: Project, page: Page, offer: ProposalPage? = null) {
         val safe = page.name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "-").take(80)
-        val file = LightVirtualFile("$safe.md", FileTypeManager.getInstance().getFileTypeByExtension("md"), page.text).apply { isWritable = false }
+        val file = LightVirtualFile("$safe.md", FileTypeManager.getInstance().getFileTypeByExtension("md"), page.text).apply {
+            isWritable = false
+            offer?.let { putUserData(ProposalPage.KEY, it) }
+        }
         OpenFileDescriptor(project, file).navigate(true)
     }
 }

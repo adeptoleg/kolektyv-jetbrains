@@ -246,6 +246,25 @@ object MarkdownText {
         else -> false
     }
 
+    /**
+     * A text of a model as paragraphs that wrap. Only bullets, bold and headings (as bold) keep their look; every other
+     * markup stays as characters, so nothing in the text is hidden, and a number of a list is the number in the text.
+     */
+    fun prose(text: String): String = text.trimEnd().lines().joinToString("\n") { raw ->
+        val bullet = Regex("""^(\s*)[-*]\s+(.+)$""").find(raw)
+        val heading = Regex("""^\s*#{1,6}\s+(.+)$""").find(raw)
+        when {
+            raw.isBlank() -> ""
+            bullet != null -> (if (bullet.groupValues[1].length >= 2) "   " else "") + "- " + inline(bullet.groupValues[2]) + "  "
+            heading != null -> "**" + line(heading.groupValues[1]) + "**  "
+            else -> inline(raw) + "  "
+        }
+    }
+
+    private fun inline(text: String): String = line(text)
+        .replace(Regex("^="), "\\\\=")   // a line of «=» would make a heading of the line above
+        .replace(Regex("""\\\*\\\*(?=\S)(.+?)(?<=\S)\\\*\\\*"""), "**$1**")
+
     /** One line of plain text: Markdown and HTML characters escaped, line breaks become spaces. */
     fun line(text: String): String =
         visible(text).replace(Regex("\\s+"), " ").trim().replace(Regex("""([\\`*_{}\[\]()#+\-.!|<>~&])"""), "\\\\$1")

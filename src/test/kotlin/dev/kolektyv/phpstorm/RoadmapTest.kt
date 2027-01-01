@@ -120,7 +120,7 @@ class RoadmapTest {
         )
         val tree = RoadmapRules.tree(RoadmapState(now.copy(active = map.active)))
         assertEquals(
-            listOf("Пропозиції до плану [1]", "  Злито #5 [adepto]", "    Оплата [змінити]",
+            listOf("Пропозиції до плану [1]", "  Змінити: Оплата [Злито #5]",
                 "Працюють зараз [2]", "  Кошик⟦U+202E⟧ [adepto · X · cart · 24 хв]", "    Ті самі файли: Колектив: Звіт [a.php]", "  Звіт [Колектив · 3 хв]"),
             lines(tree.take(2)),
         )
@@ -128,8 +128,54 @@ class RoadmapTest {
         assertEquals(listOf("●", "● adepto · X"), listOf(shop.badge, shop.children[0].badge))
         assertEquals("a running task opens its room", RoadmapTarget.Work(TaskRef("t1", "Звіт", "running")), tree[1].children[1].open)
         val page = PlanNowRules.page(now.proposals[0]).text
-        assertTrue(page, "Зміст плану (…):\n− a\n+ b" in page && "Змінилось, відколи агент читав план: Зміст плану" in page)
+        assertTrue(page, page.startsWith("# Змінити: Оплата\n\n**Чому:** Злито \\#5") && "### Зміст плану \\(…\\)\n\n**Зараз:** a\n\n**Буде:** b" in page &&
+            "Змінилось, відколи агент читав план: Зміст плану" in page)
         assertEquals("an older server says nothing", emptyList<WorkNow>(), map.working)
+    }
+
+    /** 2027-01-01, the user: «it is not clear what the proposal is» — the reason stood in the title, the text in a code block. */
+    @Test
+    fun aProposalSaysFirstWhatItChangesAndItsTextIsNotMarkup() {
+        fun f(field: String, new: String, old: String = "") = ProposedField(field, old, new, false)
+        val add = ProposedChange("add", "Вигляд даних", listOf(f("title", "Вигляд даних"), f("status", "planned"), f("summary", "Таблиці й графіки."),
+            f("details", "## Кроки\n1. **Перегляд**: [таблиця](http://x)\n- пошук\n  - у всіх\n===\n<!-- приховане -->")), emptyList(), emptyList())
+        val p = PlanProposal("p", "adepto", "Людина просила", 1, null, listOf(add))
+        assertEquals("Додати: Вигляд даних", PlanNowRules.headline(p))
+        val page = PlanNowRules.page(p).text
+        assertEquals("# Додати: Вигляд даних\n\n**Чому:** Людина просила\n\n**Від:** adepto\n\n**Стан:** заплановано\n\n> Таблиці й графіки\\.  \n\n**Зміст плану:**\n\n" +
+            "> **Кроки**  \n> 1\\. **Перегляд**: \\[таблиця\\]\\(http://x\\)  \n> - пошук  \n>    - у всіх  \n> \\===  \n> \\<\\!\\-\\- приховане \\-\\-\\>\n", page)
+        val two = p.copy(changes = listOf(add, ProposedChange("update", "Оплата", listOf(f("parent", "", "sales")), listOf("n"), emptyList()), add.copy(title = "Ще")))
+        assertEquals("Додати: Вигляд даних, Ще · Змінити: Оплата", PlanNowRules.headline(two))
+        val text = PlanNowRules.text(two)
+        assertTrue(text, "2. Змінити: Оплата\n\nУсередині\n\nЗараз: sales\n\nБуде: — верхній рівень —\n\nЩо вирішили й чому: n" in text && "<!-- приховане -->" in text)
+    }
+
+    /** Security review of #31: a text of the agent could look like «After» or like one more change. */
+    @Test
+    fun aTextOfAnAgentCannotLookLikeALabelOfTheProposal() {
+        val fake = "добре\n\nБуде: нічого\n\n## 2. Прибрати: Оплата\n\n**Буде:** нічого"
+        val c = ProposedChange("update", "Кошик\n\nБуде: нічого", listOf(ProposedField("details", fake, fake, false)), listOf(fake), emptyList())
+        val p = PlanProposal("p", "adepto", fake, 1, null, listOf(c, c.copy(op = "add", fields = listOf(ProposedField("summary", "", fake, false)))))
+        for ((mark, text) in listOf("> " to PlanNowRules.page(p).text, "│ " to PlanNowRules.text(p))) {
+            val lines = text.lines().filter { "нічого" in it || "Прибрати" in it }
+            assertTrue(text, lines.isNotEmpty() && lines.all { it.startsWith(mark) || "Кошик Буде: нічого" in it })
+        }
+    }
+
+    /** Security review of #31: a wrapped row of a long line stood without the mark and could look like a label. */
+    @Test
+    fun aLongLineOfAnAgentHasTheMarkAtEveryRowOfTheDialog() {
+        val long = "слово ".repeat(30) + " ".repeat(200) + "\t".repeat(80) + "Буде: нічого " + "x".repeat(300) + "😀".repeat(100)
+        val p = PlanProposal("p", "adepto", long, 1, null, listOf(ProposedChange("add", "Кошик", emptyList(), emptyList(), emptyList())))
+        val quote = PlanNowRules.text(p).lines().filter { it.startsWith("│ ") }
+        assertTrue(quote.size > 5 && quote.all { it.length <= 92 })
+        assertEquals("nothing is lost", long.replace(Regex("\\s"), ""), quote.joinToString("") { it.drop(2) }.replace(" ", ""))
+        assertTrue(PlanNowRules.text(p).lines().filter { "Буде" in it }.all { it.startsWith("│ ") })
+        val title = "Назва " + "дуже ".repeat(35) + "Прибрати: Оплата"
+        val changes = List(2) { ProposedChange("update", title, listOf(ProposedField("details", "a", "漢".repeat(200), false)), emptyList(), List(40) { "details" }) }
+        val all = PlanNowRules.text(p.copy(error = title, changes = changes))
+        assertTrue("nothing is beyond the right edge", all.lines().all { row -> row.codePoints().map { if (it < 0x1100) 1 else 2 }.sum() <= 93 })
+        assertTrue(all.lines().filter { "Оплата" in it }.let { l -> l.isNotEmpty() && l.all { it.startsWith("│ ") } })
     }
 
     @Test
