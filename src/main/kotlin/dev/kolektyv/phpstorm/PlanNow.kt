@@ -63,6 +63,7 @@ object PlanNowJson {
 /** Pure: the lines and the pages about who works now and what agents propose. */
 object PlanNowRules {
     private const val LINE = 120
+    private const val ROW = 90
 
     fun working(all: List<WorkNow>): SideNode<RoadmapTarget>? = if (all.isEmpty()) null else SideNode(
         I18n.message("roadmap.now"), all.size.toString(), kind = SideNode.Kind.GROUP, key = "now", children = all.map { w ->
@@ -130,7 +131,21 @@ object PlanNowRules {
         private fun line(text: String) = if (markdown) MarkdownText.line(text) else MarkdownText.visible(text.replace(Regex("\\s+"), " ").trim())
 
         private fun quoted(text: String): String =
-            (if (markdown) MarkdownText.prose(text) else MarkdownText.visible(text.trimEnd())).lines().joinToString("\n") { (if (markdown) "> " else "│ ") + it }
+            if (markdown) MarkdownText.prose(text).lines().joinToString("\n") { "> $it" }
+            else MarkdownText.visible(text.trimEnd()).lines().flatMap(::rows).joinToString("\n") { "│ $it" }
+
+        /** The dialog does not wrap: a row that the component makes itself would stand without its mark. */
+        private fun rows(line: String): List<String> {
+            val rows = mutableListOf<String>()
+            var rest = line
+            while (rest.length > ROW) {
+                val space = rest.lastIndexOf(' ', ROW).takeIf { it > ROW / 2 }
+                val cut = space ?: if (rest[ROW - 1].isHighSurrogate()) ROW - 1 else ROW
+                rows += rest.take(cut)
+                rest = rest.drop(if (space != null) cut + 1 else cut)
+            }
+            return rows + rest
+        }
 
         private fun part(s: String) {
             out.append(s).append("\n\n")

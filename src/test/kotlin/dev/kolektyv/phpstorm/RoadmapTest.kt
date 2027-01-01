@@ -162,6 +162,17 @@ class RoadmapTest {
         }
     }
 
+    /** Security review of #31: a wrapped row of a long line stood without the mark and could look like a label. */
+    @Test
+    fun aLongLineOfAnAgentHasTheMarkAtEveryRowOfTheDialog() {
+        val long = "слово ".repeat(30) + " ".repeat(200) + "Буде: нічого " + "x".repeat(300) + "😀".repeat(100)
+        val p = PlanProposal("p", "adepto", long, 1, null, listOf(ProposedChange("add", "Кошик", emptyList(), emptyList(), emptyList())))
+        val quote = PlanNowRules.text(p).lines().filter { it.startsWith("│ ") }
+        assertTrue(quote.size > 5 && quote.all { it.length <= 92 })
+        assertEquals("nothing is lost", long.replace(" ", ""), quote.joinToString("") { it.drop(2) }.replace(" ", ""))
+        assertTrue(PlanNowRules.text(p).lines().filter { "Буде" in it }.all { it.startsWith("│ ") })
+    }
+
     @Test
     fun aStatusHasOneColorEverywhere() {
         assertEquals(listOf(Tone.BUSY, Tone.DONE, Tone.WAIT, Tone.FAIL, null, null), listOf("active", "done", "plan_review", "blocked", "draft", "<x>").map(Tone::of))
