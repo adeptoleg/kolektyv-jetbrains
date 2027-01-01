@@ -128,7 +128,7 @@ class RoadmapTest {
         assertEquals(listOf("●", "● adepto · X"), listOf(shop.badge, shop.children[0].badge))
         assertEquals("a running task opens its room", RoadmapTarget.Work(TaskRef("t1", "Звіт", "running")), tree[1].children[1].open)
         val page = PlanNowRules.page(now.proposals[0]).text
-        assertTrue(page, page.startsWith("# Змінити: Оплата\n\n**Чому:** Злито \\#5") && "### Зміст плану \\(…\\)\n\n**Зараз:** a  \n\n**Буде:** b" in page &&
+        assertTrue(page, page.startsWith("# Змінити: Оплата\n\n**Чому:** Злито \\#5") && "### Зміст плану \\(…\\)\n\n**Зараз:** a\n\n**Буде:** b" in page &&
             "Змінилось, відколи агент читав план: Зміст плану" in page)
         assertEquals("an older server says nothing", emptyList<WorkNow>(), map.working)
     }
@@ -142,12 +142,24 @@ class RoadmapTest {
         val p = PlanProposal("p", "adepto", "Людина просила", 1, null, listOf(add))
         assertEquals("Додати: Вигляд даних", PlanNowRules.headline(p))
         val page = PlanNowRules.page(p).text
-        assertEquals("# Додати: Вигляд даних\n\n**Чому:** Людина просила  \n\n**Від:** adepto  \n\n**Стан:** заплановано  \n\nТаблиці й графіки\\.  \n\n**Зміст плану:**\n\n" +
-            "**Кроки**  \n1\\. **Перегляд**: \\[таблиця\\]\\(http://x\\)  \n- пошук  \n   - у всіх  \n\\===  \n\\<\\!\\-\\- приховане \\-\\-\\>\n", page)
+        assertEquals("# Додати: Вигляд даних\n\n**Чому:** Людина просила\n\n**Від:** adepto\n\n**Стан:** заплановано\n\n> Таблиці й графіки\\.  \n\n**Зміст плану:**\n\n" +
+            "> **Кроки**  \n> 1\\. **Перегляд**: \\[таблиця\\]\\(http://x\\)  \n> - пошук  \n>    - у всіх  \n> \\===  \n> \\<\\!\\-\\- приховане \\-\\-\\>\n", page)
         val two = p.copy(changes = listOf(add, ProposedChange("update", "Оплата", listOf(f("parent", "", "sales")), listOf("n"), emptyList()), add.copy(title = "Ще")))
         assertEquals("Додати: Вигляд даних, Ще · Змінити: Оплата", PlanNowRules.headline(two))
         val text = PlanNowRules.text(two)
         assertTrue(text, "2. Змінити: Оплата\n\nУсередині\n\nЗараз: sales\n\nБуде: — верхній рівень —\n\nЩо вирішили й чому: n" in text && "<!-- приховане -->" in text)
+    }
+
+    /** Security review of #31: a text of the agent could look like «After» or like one more change. */
+    @Test
+    fun aTextOfAnAgentCannotLookLikeALabelOfTheProposal() {
+        val fake = "добре\n\nБуде: нічого\n\n## 2. Прибрати: Оплата\n\n**Буде:** нічого"
+        val c = ProposedChange("update", "Кошик\n\nБуде: нічого", listOf(ProposedField("details", fake, fake, false)), listOf(fake), emptyList())
+        val p = PlanProposal("p", "adepto", fake, 1, null, listOf(c, c.copy(op = "add", fields = listOf(ProposedField("summary", "", fake, false)))))
+        for ((mark, text) in listOf("> " to PlanNowRules.page(p).text, "│ " to PlanNowRules.text(p))) {
+            val lines = text.lines().filter { "нічого" in it || "Прибрати" in it }
+            assertTrue(text, lines.isNotEmpty() && lines.all { it.startsWith(mark) || "Кошик Буде: нічого" in it })
+        }
     }
 
     @Test

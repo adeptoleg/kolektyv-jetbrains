@@ -109,20 +109,28 @@ object PlanNowRules {
 
     private fun opening(op: String): String = op(op).replaceFirstChar(Char::uppercase)
 
-    /** The same text twice: for the page (Markdown, where nothing of the agent is markup but lists and bold) and for a plain dialog. */
+    /**
+     * The same text twice: for the page (Markdown) and for a plain dialog. What the agent wrote stands in one line after its
+     * label or in a quote with a mark at every line: its text cannot look like a label or a change of this sheet.
+     */
     private class Sheet(private val markdown: Boolean) {
         private val out = StringBuilder()
 
-        fun head(level: Int, text: String) = part(if (markdown) "#".repeat(level) + " " + MarkdownText.line(text) else MarkdownText.visible(text))
+        fun head(level: Int, text: String) = part((if (markdown) "#".repeat(level) + " " else "") + line(text))
 
-        fun text(text: String) = part(if (markdown) MarkdownText.prose(text) else MarkdownText.visible(text.trimEnd()))
+        fun warn(text: String) = part("⚠ " + line(text))
+
+        fun quote(text: String) = part(quoted(text))
 
         fun field(name: String, text: String) {
-            val long = '\n' in text.trim() || text.length > LINE
-            val title = if (markdown) "**" + MarkdownText.line("$name:") + "**" else "$name:"
-            val body = if (markdown) MarkdownText.prose(text) else MarkdownText.visible(text.trimEnd())
-            part(title + (if (!long) " " else if (markdown) "\n\n" else "\n") + body)
+            val title = if (markdown) "**" + line("$name:") + "**" else "$name:"
+            part(title + if ('\n' in text.trim() || text.length > LINE) "\n\n" + quoted(text) else " " + line(text))
         }
+
+        private fun line(text: String) = if (markdown) MarkdownText.line(text) else MarkdownText.visible(text.replace(Regex("\\s+"), " ").trim())
+
+        private fun quoted(text: String): String =
+            (if (markdown) MarkdownText.prose(text) else MarkdownText.visible(text.trimEnd())).lines().joinToString("\n") { (if (markdown) "> " else "│ ") + it }
 
         private fun part(s: String) {
             out.append(s).append("\n\n")
@@ -136,14 +144,14 @@ object PlanNowRules {
         head(1, whole(p))
         field(I18n.message("roadmap.why"), p.why)
         field(I18n.message("roadmap.from"), p.by)
-        p.error?.let { text("⚠ " + I18n.message("roadmap.stale", it)) }
+        p.error?.let { warn(I18n.message("roadmap.stale", it)) }
         p.changes.forEachIndexed { i, c ->
             if (p.changes.size > 1) head(2, "${i + 1}. ${opening(c.op)}: ${c.title}")
-            if (c.moved.isNotEmpty()) text("⚠ " + I18n.message("roadmap.moved", c.moved.joinToString(", ", transform = ::label)))
+            if (c.moved.isNotEmpty()) warn(I18n.message("roadmap.moved", c.moved.joinToString(", ", transform = ::label)))
             for (f in c.fields) {
                 if (c.op == "add" && f.field == "title") continue   // it is in the heading
                 if (c.op == "add" && f.old.isEmpty()) {
-                    if (f.field == "summary") text(f.new) else field(label(f.field), value(f.field, f.new))
+                    if (f.field == "summary") quote(f.new) else field(label(f.field), value(f.field, f.new))
                     continue
                 }
                 head(3, label(f.field) + (if (f.part) " (…)" else ""))
