@@ -124,27 +124,37 @@ object PlanNowRules {
         fun quote(text: String) = part(quoted(text))
 
         fun field(name: String, text: String) {
-            val title = if (markdown) "**" + line("$name:") + "**" else "$name:"
-            part(title + if ('\n' in text.trim() || text.length > LINE) "\n\n" + quoted(text) else " " + line(text))
+            val title = if (markdown) "**" + line("$name:") + "**" else line("$name:")
+            part(title + if ('\n' in text.trim() || name.length + text.length + 2 > ROW / 2) "\n\n" + quoted(text) else " " + line(text))
         }
 
-        private fun line(text: String) = if (markdown) MarkdownText.line(text) else MarkdownText.visible(text.replace(Regex("\\s+"), " ").trim())
+        /** In the dialog a long title goes on in the next rows, as a quote: nothing of it is beyond the right edge. */
+        private fun line(text: String) =
+            if (markdown) MarkdownText.line(text) else rows(MarkdownText.visible(text.replace(Regex("\\s+"), " ").trim())).joinToString("\n│ ")
 
         private fun quoted(text: String): String =
             if (markdown) MarkdownText.prose(text).lines().joinToString("\n") { "> $it" }
             else MarkdownText.visible(text.trimEnd()).lines().flatMap(::rows).joinToString("\n") { "│ $it" }
 
-        /** The dialog does not wrap: a row that the component makes itself would stand without its mark. */
+        /** The dialog does not wrap: a row that the component makes itself would stand without its mark. A tab is four spaces. */
         private fun rows(line: String): List<String> {
             val rows = mutableListOf<String>()
-            var rest = line
-            while (rest.length > ROW) {
-                val space = rest.lastIndexOf(' ', ROW).takeIf { it > ROW / 2 }
-                val cut = space ?: if (rest[ROW - 1].isHighSurrogate()) ROW - 1 else ROW
-                rows += rest.take(cut)
-                rest = rest.drop(if (space != null) cut + 1 else cut)
+            val row = StringBuilder()
+            var width = 0
+            for (cp in line.replace("\t", "    ").codePoints()) {
+                val w = if (cp < 0x1100) 1 else 2   // at most two columns; a narrow sign counted as wide only makes a shorter row
+                if (width + w > ROW) {
+                    val space = row.lastIndexOf(" ").takeIf { it > row.length / 2 }
+                    rows += row.substring(0, space ?: row.length)
+                    val rest = if (space == null) "" else row.substring(space + 1)
+                    row.setLength(0)
+                    row.append(rest)
+                    width = rest.codePoints().map { if (it < 0x1100) 1 else 2 }.sum()
+                }
+                row.appendCodePoint(cp)
+                width += w
             }
-            return rows + rest
+            return rows + row.toString()
         }
 
         private fun part(s: String) {

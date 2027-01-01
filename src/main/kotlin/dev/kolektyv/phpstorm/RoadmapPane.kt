@@ -500,10 +500,11 @@ internal class ApproveDialog(project: Project, private val question: String, pri
     }
 
     public override fun createCenterPanel(): JComponent = JPanel(BorderLayout(0, JBUI.scale(8))).apply {
-        // no wrap: the text has its own rows, each with the mark of a quote
+        // no wrap, one width for every letter: the text has its own rows, each with the mark of a quote
         add(JBScrollPane(JBTextArea(text).apply {
             isEditable = false
             lineWrap = false
+            font = com.intellij.util.ui.JBFont.create(java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, font.size))
             caretPosition = 0
         }), BorderLayout.CENTER)
         add(JBTextArea(question).apply {
@@ -512,7 +513,7 @@ internal class ApproveDialog(project: Project, private val question: String, pri
             lineWrap = true
             wrapStyleWord = true
         }, BorderLayout.SOUTH)
-        preferredSize = JBUI.size(720, 520)
+        preferredSize = JBUI.size(820, 560)
     }
 }
 

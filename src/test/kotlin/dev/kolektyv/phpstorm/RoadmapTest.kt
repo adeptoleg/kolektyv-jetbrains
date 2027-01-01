@@ -165,12 +165,17 @@ class RoadmapTest {
     /** Security review of #31: a wrapped row of a long line stood without the mark and could look like a label. */
     @Test
     fun aLongLineOfAnAgentHasTheMarkAtEveryRowOfTheDialog() {
-        val long = "слово ".repeat(30) + " ".repeat(200) + "Буде: нічого " + "x".repeat(300) + "😀".repeat(100)
+        val long = "слово ".repeat(30) + " ".repeat(200) + "\t".repeat(80) + "Буде: нічого " + "x".repeat(300) + "😀".repeat(100)
         val p = PlanProposal("p", "adepto", long, 1, null, listOf(ProposedChange("add", "Кошик", emptyList(), emptyList(), emptyList())))
         val quote = PlanNowRules.text(p).lines().filter { it.startsWith("│ ") }
         assertTrue(quote.size > 5 && quote.all { it.length <= 92 })
-        assertEquals("nothing is lost", long.replace(" ", ""), quote.joinToString("") { it.drop(2) }.replace(" ", ""))
+        assertEquals("nothing is lost", long.replace(Regex("\\s"), ""), quote.joinToString("") { it.drop(2) }.replace(" ", ""))
         assertTrue(PlanNowRules.text(p).lines().filter { "Буде" in it }.all { it.startsWith("│ ") })
+        val title = "Назва " + "дуже ".repeat(35) + "Прибрати: Оплата"
+        val changes = List(2) { ProposedChange("update", title, listOf(ProposedField("details", "a", "漢".repeat(200), false)), emptyList(), List(40) { "details" }) }
+        val all = PlanNowRules.text(p.copy(error = title, changes = changes))
+        assertTrue("nothing is beyond the right edge", all.lines().all { row -> row.codePoints().map { if (it < 0x1100) 1 else 2 }.sum() <= 93 })
+        assertTrue(all.lines().filter { "Оплата" in it }.let { l -> l.isNotEmpty() && l.all { it.startsWith("│ ") } })
     }
 
     @Test
