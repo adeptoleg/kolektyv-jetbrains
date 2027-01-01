@@ -438,6 +438,46 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         assertEquals("pr2", offers.last().proposal.id)
     }
 
+    /** Review of #31: the page and the tab sent opposite decisions about one proposal. */
+    fun testThePageAndTheTabSendOneDecisionUntilTheAnswer() {
+        fun button(p: RoadmapPane, text: String) =
+            com.intellij.util.ui.UIUtil.findComponentsOfType(p, javax.swing.JButton::class.java).single { it.text == text && it.isVisible }
+        fun force(p: RoadmapPane, text: String) = button(p, text).let { b -> b.actionListeners.forEach { it.actionPerformed(java.awt.event.ActionEvent(b, 0, "")) } }
+        for (pageFirst in listOf(true, false)) {
+            listOf(answers, actions, calls, offers, errors).forEach { it.clear() }
+            val p = pane()
+            val state = RoadmapState(ready.map!!.copy(proposals = listOf(offer())))
+            p.bind("p1")
+            answers.last()("p1", state)
+            press(p, "Пропозиції до плану")
+            p.pick("Злито #5")
+            val page = { offers.last().decide(true) {} }
+            val tab = { force(p, "Відхилити") }   // past the disabled button: the rule is not only in the look
+            val (first, second) = if (pageFirst) page to tab else tab to page
+            first()
+            assertFalse("Схвалити" in p.shownButtons())
+            second()
+            assertEquals("page first: $pageFirst", 1, actions.size)
+            actions.last()("HTTP 500")
+            answers.last()("p1", state)
+            assertTrue("after a failure the tab decides again", "Схвалити" in p.shownButtons())
+            second()
+            assertEquals("page first: $pageFirst", 2, actions.size)
+        }
+    }
+
+    /** The page decided while the question of the tab was open. */
+    fun testADecisionMadeDuringTheQuestionOfTheTabIsTheOnlyOne() {
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", RoadmapState(ready.map!!.copy(proposals = listOf(offer()))))
+        press(p, "Пропозиції до плану")
+        p.pick("Злито #5")
+        whileAsked = { whileAsked = {}; offers.last().decide(true) {} }
+        press(p, "Відхилити")
+        assertEquals(1, actions.size)
+    }
+
     fun testThePageOfAnotherProjectDecidesNothing() {
         val p = pane()
         p.bind("p1")

@@ -119,7 +119,7 @@ class RoadmapPane(
     private var picked: RoadmapTarget? = null
     /** An action is on its way: no second one. */
     private var busy = false
-    /** Proposals whose decision from a page is on its way: a second press sends nothing. */
+    /** Proposals whose decision is on its way, from the tab or from a page: the other place sends nothing until the answer. */
     private val deciding = mutableSetOf<String>()
     /** Only the newest request is shown. */
     private var asked = 0
@@ -326,6 +326,7 @@ class RoadmapPane(
         room.isVisible = work() != null
         choose.isVisible = side.choose
         (all - setOf(control, room, choose, link, offers)).forEach { it.isEnabled = !busy }
+        if (p != null && p.id in deciding) listOf(approve, reject).forEach { it.isEnabled = false }
     }
 
     private fun syncMenu() {
@@ -371,6 +372,7 @@ class RoadmapPane(
         val note = if (approved) "" else rejection(p) ?: return
         if (id != projectId || server != ServerOrigin.of(CollectiveSettings.getInstance().serverUrl)) return dialogs.error(I18n.message("knowledge.other_server"))
         if (!deciding.add(p.id)) return
+        buttons()
         panel.changeRoadmap(id, { api, of -> api.decideProposal(of, p.id, if (approved) "approve" else "reject", p.version, note) }) { failure ->
             deciding -= p.id
             if (failure == null) done() else dialogs.error(failure)
@@ -400,13 +402,16 @@ class RoadmapPane(
     /** An approval changes the plan at once: the question stands with the whole proposal. */
     private fun decide(p: PlanProposal, approved: Boolean) {
         val from = seen() ?: return
+        if (p.id in deciding) return
         val note = if (approved) {
             if (!dialogs.approve(I18n.message("roadmap.confirm_proposal", PlanNowRules.line(p.why)), PlanNowRules.text(p))) return
             ""
         } else {
             rejection(p) ?: return
         }
-        act(from, { api, id -> api.decideProposal(id, p.id, if (approved) "approve" else "reject", p.version, note) })
+        // the page could decide while the question was open
+        if (from.turn != turn || busy || !deciding.add(p.id)) return
+        act(from, { api, id -> api.decideProposal(id, p.id, if (approved) "approve" else "reject", p.version, note) }, answered = { deciding -= p.id })
     }
 
     internal fun createTask(i: RoadmapItem) {
@@ -453,9 +458,10 @@ class RoadmapPane(
 
     /**
      * Sends one action for the plan [from] that the user saw, says its failure and reads the plan again. [typed] is never
-     * lost: after a failure the form comes back ([restore]), or the text opens as a page ([rescue]).
+     * lost: after a failure the form comes back ([restore]), or the text opens as a page ([rescue]). [answered] runs after
+     * every answer, also when the project of the window changed meanwhile.
      */
-    private fun act(from: Seen, call: (CollectiveApi, String) -> Unit, typed: Typed? = null, done: () -> Unit = {}) {
+    private fun act(from: Seen, call: (CollectiveApi, String) -> Unit, typed: Typed? = null, answered: () -> Unit = {}, done: () -> Unit = {}) {
         if (from.turn != turn || busy) {
             typed?.let(::rescue)
             return
@@ -463,6 +469,7 @@ class RoadmapPane(
         busy = true
         buttons()
         panel.changeRoadmap(from.projectId, call) { failure ->
+            answered()
             // the dialog is modal, but the window lives on: the project may change while it is open
             if (failure != null && (from.turn == turn || typed != null)) dialogs.error(failure)
             if (from.turn != turn) {
