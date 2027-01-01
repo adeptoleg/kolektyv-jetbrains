@@ -1,5 +1,5 @@
 <idea-plugin>
-    <!-- Loaded only with the bundled «MCP Server» plugin: read-only tools for the roles of the Collective. -->
+    <!-- Loaded only with the bundled «MCP Server» plugin: the tools for the Collective (IdeToolset). -->
     <extensions defaultExtensionNs="com.intellij">
         <mcpServer.mcpToolset implementation="dev.kolektyv.phpstorm.IdeToolset"/>
     </extensions>

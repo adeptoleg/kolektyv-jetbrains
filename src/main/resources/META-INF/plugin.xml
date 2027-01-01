@@ -34,6 +34,8 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>When a task starts, the Collective can open the main folder of its project in a new window, without a question: only a project that
+      you opened in this IDE before, never the folder of a task (needs a current Kolektyv server and the MCP Server of the IDE).</li>
   <li>«Planning»: a button opens the proposals of agents to the plan, and the open proposal has Approve and Reject above its text.
       A proposal says first what it changes in the plan, then why; its text reads as text, with «now» and «after» for a change.</li>
   <li>Accept, retry and cancel of a node name the state that you read: when the node changed meanwhile, the server refuses and you
@@ -76,7 +78,7 @@ automatic from the system language or chosen in the settings.</p>
     <depends>com.intellij.modules.platform</depends>
     <!-- The task tabs show the room in the IDE browser; without it the plugin works as before (tool window only). -->
     <depends optional="true" config-file="kolektyv-jcef.xml">com.intellij.modules.jcef</depends>
-    <!-- Read-only tools for the roles of the Collective; without the MCP server of the IDE they are not there. -->
+    <!-- The tools for the Collective (IdeToolset); without the MCP server of the IDE they are not there. -->
     <depends optional="true" config-file="kolektyv-mcp.xml">com.intellij.mcpServer</depends>
     <extensions defaultExtensionNs="com.intellij">
         <virtualFileSystem key="kolektyv" implementationClass="dev.kolektyv.phpstorm.TaskFileSystem"/>
