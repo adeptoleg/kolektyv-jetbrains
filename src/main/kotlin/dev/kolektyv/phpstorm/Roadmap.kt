@@ -2,6 +2,7 @@ package dev.kolektyv.phpstorm
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import java.time.LocalDate
 
 /** One item of the development plan; [change] — `added` / `changed` in a draft, [suggest] — the status that its tasks suggest. */
 data class RoadmapItem(
@@ -21,6 +22,16 @@ data class RoadmapItem(
     val suggest: String? = null,
     val tasks: List<PlanningTask> = emptyList(),
     val items: List<RoadmapItem> = emptyList(),
+    /** 0–100; null — nobody scored the item. */
+    val benefit: Int? = null,
+    /** [benefit] divided by the effort; null — one of them is not known. */
+    val score: Double? = null,
+    /** A day in the time zone of the server. */
+    val added: LocalDate? = null,
+    /** False: the item was there already on the day [added], maybe earlier. */
+    val addedExact: Boolean = true,
+    /** Null — not changed since it was added. */
+    val changed: LocalDate? = null,
 )
 
 /** A version of the plan; [removed] — title and reason of the items that a draft leaves out. */
@@ -31,6 +42,8 @@ data class RoadmapVersion(
     val summary: String,
     val removed: List<Pair<String, String>>,
     val items: List<RoadmapItem>,
+    /** The server tells the benefit and the dates of the items; an older one does not. */
+    val facts: Boolean = true,
 ) {
     /** Every item with its depth, as the tree shows them. */
     fun flat(): List<Pair<Int, RoadmapItem>> {
@@ -84,6 +97,7 @@ object RoadmapJson {
     private fun version(o: JsonObject) = RoadmapVersion(
         o.str("id"), o.intOrNull("version") ?: 0, o.strOrNull("collected_at"), o.str("summary"),
         o.objects("removed").map { it.str("title") to it.str("reason") }, o.objects("items").map(::item),
+        o.objects("items").all { it.has("benefit") && it.has("added") },
     )
 
     private fun item(o: JsonObject): RoadmapItem = RoadmapItem(
@@ -91,7 +105,11 @@ object RoadmapJson {
         o.objects("history").map { it.str("date") to it.str("text") }, o.objects("sources").map { "${it.str("kind")}: ${it.str("ref")}" },
         o.arr("prs").filter { it.isJsonPrimitive }.mapNotNull { it.asString.toIntOrNull() }, o.strOrNull("change"),
         o.intOrNull("done") ?: 0, o.intOrNull("total") ?: 0, o.strOrNull("suggest")?.takeIf { it in RoadmapRules.STATUSES }, o.objects("tasks").map(PlanningJson::task), o.objects("items").map(::item),
+        o.intOrNull("benefit"), o.doubleOrNull("score"), day(o, "added"), o.boolOrNull("added_exact") ?: false, day(o, "changed"),
     )
+
+    /** `2027-01-02`; anything else is no date. */
+    private fun day(o: JsonObject, key: String): LocalDate? = o.strOrNull(key)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
 }
 
 /** The last answer about the plan: [map] stays after a failure, marked by [error]. */
@@ -137,16 +155,33 @@ enum class RoadmapFilter(val id: String, private val statuses: Set<String>?) {
 }
 
 /**
- * What the tab shows of the approved plan: the items [found] by a search of the whole plan, or without one what [filter]
- * lets through; [now] — the items that somebody works on.
+ * What the tab shows of the approved plan, in [order]: the items [found] by a search of the whole plan, or without one what
+ * [filter], [benefit] and [period] all let through; [now] — the items that somebody works on; [today] — the day of the user.
  */
-data class RoadmapView(val filter: RoadmapFilter = RoadmapFilter.ALL, val found: Set<String>? = null, val now: Set<String> = emptySet()) {
-    val everything: Boolean get() = found == null && filter == RoadmapFilter.ALL
+data class RoadmapView(
+    val filter: RoadmapFilter = RoadmapFilter.ALL,
+    val found: Set<String>? = null,
+    val now: Set<String> = emptySet(),
+    val order: PlanOrder = PlanOrder.PLAN,
+    val benefit: PlanBenefit = PlanBenefit.ANY,
+    val period: PlanPeriod = PlanPeriod.ANY,
+    val today: LocalDate = LocalDate.now(),
+) {
+    /** The filters that work now, as the user reads them: a search goes past them. */
+    val filters: List<String> get() = if (found != null) emptyList() else listOfNotNull(
+        I18n.message("roadmap.filter_${filter.id}").takeIf { filter != RoadmapFilter.ALL },
+        benefit.label.takeIf { benefit != PlanBenefit.ANY }, period.label.takeIf { period != PlanPeriod.ANY },
+    )
+    val everything: Boolean get() = found == null && filters.isEmpty()
+    val flat: Boolean get() = order != PlanOrder.PLAN
+
+    /** What a line says about its item: what the order and the filters are about. */
+    val facts: Set<PlanFact> get() = setOfNotNull(
+        order.fact, PlanFact.BENEFIT.takeIf { found == null && benefit != PlanBenefit.ANY }, period.fact.takeIf { found == null })
 
     fun fits(i: RoadmapItem): Boolean = when {
         found != null -> i.key in found
-        filter == RoadmapFilter.NOW -> i.key in now
-        else -> filter.fits(i)
+        else -> (if (filter == RoadmapFilter.NOW) i.key in now else filter.fits(i)) && benefit.fits(i) && period.fits(i, today)
     }
 
     /** The item fits, or something inside it does: then it stays as the way to that item. */
@@ -179,8 +214,30 @@ object RoadmapRules {
         }
         PlanNowRules.working(m.working)?.let(::add)
         val who = m.working.filter { it.item != null }.groupBy({ it.item!! }, { it.who })
-        m.active?.let { a -> add(SideNode(I18n.message("roadmap.active", a.version), kind = SideNode.Kind.GROUP, key = "active", children =
-            a.items.filter(view::shows).map { node(it, false, view, who) }.ifEmpty { if (a.items.isEmpty()) emptyList() else listOf(SideNode(I18n.message("roadmap.filter_none"), key = "filter_none")) })) }
+        m.active?.let { add(plan(it, view, who)) }
+    }
+
+    /** As in the plan — a tree; in another order — a flat list, where a line names the sections that hold it. */
+    private fun plan(a: RoadmapVersion, view: RoadmapView, who: Map<String, List<String>>): SideNode<RoadmapTarget> {
+        val all = a.flat().map { it.second }
+        val lines = if (view.flat) {
+            val path = paths(a)
+            view.order.sort(all.filter(view::fits)).map { node(it, false, view, who, path[it.key].orEmpty()) }
+        } else a.items.filter(view::shows).map { node(it, false, view, who) }
+        val hidden = all.count { if (view.flat) !view.fits(it) else !view.shows(it) }
+        val none = SideNode<RoadmapTarget>(I18n.message("roadmap.filter_none"), key = "filter_none",
+            hint = view.filters.takeIf { it.isNotEmpty() }?.let { I18n.message("roadmap.filter_why", it.joinToString(" · "), I18n.message("roadmap.filter_reset")) })
+        return SideNode(I18n.message("roadmap.active", a.version), if (hidden > 0) I18n.message("roadmap.hidden", hidden, all.size) else null,
+            kind = SideNode.Kind.GROUP, key = "active", children = if (lines.isEmpty() && all.isNotEmpty()) listOf(none) else lines)
+    }
+
+    /** The titles of the sections that hold each item, from the top: «Shop › Payment». */
+    private fun paths(v: RoadmapVersion): Map<String, String> = buildMap {
+        fun walk(list: List<RoadmapItem>, path: String): Unit = list.forEach {
+            put(it.key, path)
+            walk(it.items, if (path.isEmpty()) it.title else "$path › ${it.title}")
+        }
+        walk(v.items, "")
     }
 
     /**
@@ -218,16 +275,21 @@ object RoadmapRules {
         return s.copy(map = s.map?.let { it.copy(active = version(it.active), draft = version(it.draft)) })
     }
 
-    /** The target keeps the whole item, with the parts that [view] hides: the actions and the numbers are about all of it. */
-    private fun node(i: RoadmapItem, draft: Boolean, view: RoadmapView = RoadmapView(), who: Map<String, List<String>> = emptyMap()): SideNode<RoadmapTarget> {
+    /**
+     * The target keeps the whole item, with the parts that [view] hides: the actions and the numbers are about all of it.
+     * In a flat list its parts have their own lines, and [inside] names its sections.
+     */
+    private fun node(i: RoadmapItem, draft: Boolean, view: RoadmapView = RoadmapView(), who: Map<String, List<String>> = emptyMap(), inside: String = ""): SideNode<RoadmapTarget> {
         // a closed parent says with a bare dot that somebody works inside it
         fun busy(x: RoadmapItem): Boolean = x.key in who || x.items.any(::busy)
         val badge = who[i.key]?.let { names -> "● " + names.distinct().joinToString(", ", transform = PlanNowRules::line) } ?: if (busy(i)) "●" else null
         val hint = listOfNotNull(
             status(i.status), if (i.items.isEmpty()) null else "${i.done}/${i.total}",
             when (i.change) { "added" -> I18n.message("roadmap.new"); "changed" -> I18n.message("roadmap.changed"); else -> null },
+            *view.facts.map { PlanFacts.text(i, it) }.distinct().toTypedArray(),
+            if (inside.isEmpty()) null else "${I18n.message("roadmap.parent")}: $inside",
         ).joinToString(" · ")
-        return SideNode(i.title, hint, RoadmapTarget.Item(i, draft), i.tasks.map(::work) + i.items.filter(view::shows).map { node(it, draft, view, who) }, key = i.key,
+        return SideNode(i.title, hint, RoadmapTarget.Item(i, draft), i.tasks.map(::work) + (if (view.flat) emptyList() else i.items.filter(view::shows).map { node(it, draft, view, who) }), key = i.key,
             tone = Tone.of(i.status), badge = badge)
     }
 

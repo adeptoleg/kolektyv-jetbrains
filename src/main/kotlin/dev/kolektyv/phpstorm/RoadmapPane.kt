@@ -20,6 +20,7 @@ import com.intellij.util.ui.FormBuilder
 import com.intellij.util.ui.JBUI
 import java.awt.BorderLayout
 import java.awt.datatransfer.StringSelection
+import javax.swing.DefaultComboBoxModel
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -151,6 +152,11 @@ class RoadmapPane(
             render()
         }
     }
+    /** The order and the filters by what the server knows about the items; an older server does not tell it. */
+    internal val order = FactChoice(PlanOrder.entries, CollectiveSettings.getInstance().planOrder) { CollectiveSettings.getInstance().planOrder = it }
+    internal val benefit = FactChoice(PlanBenefit.entries, CollectiveSettings.getInstance().planBenefit) { CollectiveSettings.getInstance().planBenefit = it }
+    internal val period = FactChoice(PlanPeriod.entries, CollectiveSettings.getInstance().planPeriod) { CollectiveSettings.getInstance().planPeriod = it }
+    private val reset = JButton(I18n.message("roadmap.filter_reset")).apply { addActionListener { resetFilters() } }
     /** Typing asks the server a moment after the last key. */
     internal val query = SearchTextField(false).apply {
         textEditor.emptyText.text = I18n.message("roadmap.find")
@@ -167,7 +173,7 @@ class RoadmapPane(
     /** Only the answer to the newest search is shown. */
     private var searched = 0
     private val link = JButton(I18n.message("roadmap.copy_link")).apply { addActionListener { copyLink() } }
-    private val all = listOf(choose, offers, sync, approve, reject, add, change, mark, task, remove, link, control, room)
+    private val all = listOf(reset, choose, offers, sync, approve, reject, add, change, mark, task, remove, link, control, room)
     internal val tree = SideTree<RoadmapTarget>("", doubleClick = true, onSelect = { picked = it; buttons() }) {
         when (it) {
             is RoadmapTarget.Item -> dialogs.page(RoadmapRules.page(it.item))
@@ -181,7 +187,7 @@ class RoadmapPane(
 
     init {
         add(JPanel(BorderLayout()).apply {
-            add(SetupRow.buttons(query, filter, *all.toTypedArray()), BorderLayout.CENTER)
+            add(SetupRow.buttons(query, filter, benefit, period, order, *all.toTypedArray()), BorderLayout.CENTER)
             add(note, BorderLayout.SOUTH)
         }, BorderLayout.NORTH)
         add(tree, BorderLayout.CENTER)
@@ -228,7 +234,21 @@ class RoadmapPane(
 
     private fun shown(): RoadmapFilter = filter.selectedItem as? RoadmapFilter ?: RoadmapFilter.ALL
 
-    private fun view() = RoadmapView(shown(), found.keys, state.map?.now.orEmpty())
+    private fun view() = RoadmapView(shown(), found.keys, state.map?.now.orEmpty(), order.value, benefit.value, period.value)
+
+    /** The order stays: it hides nothing. */
+    internal fun resetFilters() {
+        filter.selectedItem = RoadmapFilter.ALL
+        benefit.selectedItem = PlanBenefit.ANY
+        period.selectedItem = PlanPeriod.ANY
+    }
+
+    /** The same line after the tree was built another way. */
+    private fun same(a: RoadmapTarget, b: RoadmapTarget): Boolean = when {
+        a is RoadmapTarget.Item && b is RoadmapTarget.Item -> a.item.key == b.item.key && a.draft == b.draft
+        a is RoadmapTarget.Work && b is RoadmapTarget.Work -> a.task.id == b.task.id && a.task.step == b.task.step
+        else -> false
+    }
 
     /** Asks for what the field has now; an empty field shows the plan again. After a failure the plan shows without a search. */
     internal fun search() {
@@ -287,15 +307,22 @@ class RoadmapPane(
         val m = state.map
         // «nothing waits» only after the server said so, not while the answer is awaited
         tree.empty(side.hint ?: if (side.planning is PlanningState.Known) I18n.message("planning.empty") else "")
+        val facts = m?.active?.facts ?: true
+        val searching = found.keys != null   // a search goes through the whole plan, in the chosen order
+        order.allow(facts)
+        benefit.allow(facts, !searching)
+        period.allow(facts, !searching)
+        filter.isEnabled = !searching
+        listOf(filter, query, order, benefit, period).forEach { it.isVisible = m?.active != null }
+        val selected = picked
         tree.show(RoadmapRules.planning(state, side.planning, side.everyProject, view()))
-        filter.isVisible = m?.active != null
-        query.isVisible = filter.isVisible
-        filter.isEnabled = found.keys == null   // a search goes through the whole plan
+        // the line has another place now: another order, or its item moved
+        if (picked == null && selected != null) tree.select { same(it, selected) }
         if (reveal && m?.active != null) {
             reveal = false
-            view().let { v -> if (!v.everything) tree.reveal { it is RoadmapTarget.Item && !it.draft && v.fits(it.item) } }
+            view().let { v -> if (!v.everything || v.flat) tree.reveal { it is RoadmapTarget.Item && !it.draft && v.fits(it.item) } }
         }
-        note.text = if (m?.collecting == true) I18n.message("roadmap.collecting", m.round) else found.error ?: ""
+        note.text = if (m?.collecting == true) I18n.message("roadmap.collecting", m.round) else found.error ?: if (facts) "" else I18n.message("roadmap.facts_old")
         note.isVisible = note.text.isNotEmpty()
         onTitle((if (m?.draft != null) 1 else 0) + (m?.proposals?.size ?: 0))
         buttons()
@@ -307,6 +334,7 @@ class RoadmapPane(
     private fun buttons() {
         val m = state.map
         val i = selected()
+        reset.isVisible = m?.active != null && view().filters.isNotEmpty()
         sync.isVisible = m != null && RoadmapRules.modes(m).isNotEmpty()
         // the buttons are about the selected proposal, else about the draft
         val p = offer()
@@ -325,7 +353,7 @@ class RoadmapPane(
         decision?.let { control.text = Decisions.label(it) }
         room.isVisible = work() != null
         choose.isVisible = side.choose
-        (all - setOf(control, room, choose, link, offers)).forEach { it.isEnabled = !busy }
+        (all - setOf(reset, control, room, choose, link, offers)).forEach { it.isEnabled = !busy }
         if (p != null && p.id in deciding) listOf(approve, reject).forEach { it.isEnabled = false }
     }
 
@@ -479,6 +507,36 @@ class RoadmapPane(
             if (failure == null) done() else refused = typed
             settling = true
             load()
+        }
+    }
+
+    /**
+     * A list of choices, the first of which changes nothing. Where the server does not tell the facts, the list stands
+     * closed on that first one and says why; what the user chose comes back with a newer server.
+     */
+    internal inner class FactChoice<T : PlanChoice>(private val choices: List<T>, start: T, keep: (T) -> Unit) : ComboBox<T>(DefaultComboBoxModel(java.util.Vector(choices))) {
+        private var chosen = start
+        private var allowed = true
+        val value: T get() = if (allowed) chosen else choices.first()
+
+        init {
+            renderer = textListCellRenderer { it?.label ?: "" }
+            selectedItem = start
+            addActionListener {
+                val now = choices.firstOrNull { it == selectedItem } ?: return@addActionListener
+                if (now == value) return@addActionListener
+                chosen = now
+                keep(now)
+                reveal = true
+                render()
+            }
+        }
+
+        fun allow(facts: Boolean, enabled: Boolean = true) {
+            allowed = facts
+            if (selectedItem != value) selectedItem = value
+            isEnabled = facts && enabled
+            toolTipText = if (facts) null else I18n.message("roadmap.facts_old")
         }
     }
 

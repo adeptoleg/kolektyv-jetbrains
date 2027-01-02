@@ -133,6 +133,16 @@ class SideTree<T : Any>(
             .forEach { n -> (n.parent as? DefaultMutableTreeNode)?.takeIf { it !== top }?.let { tree.expandPath(TreePath(it.path)) } }
     }
 
+    /** EDT: selects the first entry that [fits]; a closed way to it is opened, and the line comes into view. */
+    fun select(fits: (T) -> Boolean) {
+        val n = top.preorderEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>().firstOrNull { nodeOf(it)?.open?.let(fits) == true } ?: return
+        val path = TreePath(n.path)
+        val closed = !tree.isVisible(path)
+        if (closed) tree.expandPath(path.parentPath)
+        tree.selectionPath = path
+        if (closed) tree.scrollPathToVisible(path)
+    }
+
     /** EDT: rebuilds the tree only when it changed; what the user opened, closed or selected stays so. */
     fun show(nodes: List<SideNode<T>>) {
         if (nodes == shown) return
