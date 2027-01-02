@@ -8,7 +8,6 @@ import com.intellij.openapi.fileEditor.FileEditorProvider
 import com.intellij.openapi.fileEditor.FileEditorState
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
@@ -95,6 +94,8 @@ class TaskRoomEditor(private val project: Project, private val file: TaskVirtual
     private val events = ArrayDeque<Map<String, Any?>>()
     private val decisionsInFlight = mutableSetOf<String>()
     private val answersInFlight = mutableSetOf<String>()
+    /** Reasons of decisions that did not go through (the plan changed, no connection): the next question starts with them. */
+    private val reasonDrafts = mutableMapOf<String, String>()
     private var sending = false
     private var status: String? = null
 
@@ -362,28 +363,31 @@ class TaskRoomEditor(private val project: Project, private val file: TaskVirtual
         val node = c.nodes.firstOrNull { CardViews.nodeKey(it.id) == key }
         val offered = if (key == CardViews.taskKey(c.id)) Decisions.forTask(c.status) else node?.let { Decisions.forNode(it.status) }
         if (offered == null || decision !in offered) return
-        val text = if (node == null) {
-            I18n.message("confirm.task", Decisions.label(decision), decision, c.title)
-        } else Decisions.nodeQuestion(decision, node)
-        if (Messages.showYesNoDialog(project, DialogText.plain(text), I18n.message("product.name"), Messages.getQuestionIcon()) != Messages.YES) return
+        if (node == null) Decisions.refusal(decision, c)?.let { return action(it, true) }
+        val text = if (node == null) Decisions.taskQuestion(decision, c) else Decisions.nodeQuestion(decision, node)
+        val conn = uiConn
+        val reason = DecisionDialog.ask(project, decision, text, reasonDrafts, key) ?: return
+        // the dialog took its time: the decision belongs to the connection of the click
+        if (conn != uiConn || disposed) return
         decisionsInFlight += key
         renderCard()
-        run(I18n.message("done.decision"), onFinish = {
+        run(I18n.message("done.decision"), onSuccess = { reasonDrafts -= key }, onFinish = {
             decisionsInFlight -= key
             renderCard()
         }) { api, ensure ->
             val now = api.task(c.id)
             if (node == null) {
                 if (decision !in Decisions.forTask(now.status)) stale()
+                Decisions.refusal(decision, now)?.let { throw CollectiveApiException(409, "plan_critic_pending", it) }
                 ensure()
                 // the plan of the card that the page showed, not of `now`: the server compares
-                api.decideTask(c.id, decision, CollectiveApi.DEFAULT_REASON, c.planRev)
+                api.decideTask(c.id, decision, reason, c.planRev)
             } else {
                 val n = now.nodes.firstOrNull { it.id == node.id } ?: stale()
                 if (decision !in Decisions.forNode(n.status)) stale()
                 ensure()
                 // the node that the page showed, not `n`: the server compares
-                api.decideNode(node, decision, CollectiveApi.DEFAULT_REASON)
+                api.decideNode(node, decision, reason)
             }
         }
     }

@@ -115,8 +115,8 @@ class PollScheduler {
 /** Shown model of the task header. */
 data class HeaderView(val title: String, val status: String, val spend: String)
 
-/** Shown model of one decision button. [key] is the in-flight key ("task:<id>" / "node:<id>"). */
-data class DecisionView(val key: String, val decision: String, val enabled: Boolean)
+/** Shown model of one decision button. [key] is the in-flight key ("task:<id>" / "node:<id>"); [why] — why it is off. */
+data class DecisionView(val key: String, val decision: String, val enabled: Boolean, val why: String? = null)
 
 /** Shown model of one node row. */
 data class NodeView(val id: String, val text: String, val decisions: List<DecisionView>, val tone: Tone? = null)
@@ -134,6 +134,8 @@ data class CardView(
     val nodesTitle: String?,
     val nodes: List<NodeView>,
     val questions: List<QuestionView>,
+    /** The plan waits for the decision: the way to read it stands beside the buttons. */
+    val planWaits: Boolean = false,
 )
 
 /** UI parts of the task card that the panel rebuilds separately. */
@@ -152,18 +154,22 @@ object CardViews {
         val taskKey = taskKey(card.id)
         return CardView(
             header = HeaderView(card.title, card.status, Decisions.spend(card)),
-            decisions = Decisions.forTask(card.status).map { DecisionView(taskKey, it, taskKey !in decisionsInFlight) },
-            nodesTitle = if (card.status == TaskStatuses.PLAN_REVIEW) I18n.message("card.plan_nodes") else I18n.message("card.nodes"),
+            decisions = Decisions.forTask(card.status).map { d ->
+                val why = Decisions.refusal(d, card)
+                DecisionView(taskKey, d, taskKey !in decisionsInFlight && why == null, why)
+            },
+            nodesTitle = if (card.planWaits) I18n.message("card.plan_nodes") else I18n.message("card.nodes"),
             nodes = card.nodes.mapIndexed { i, n ->
                 val key = nodeKey(n.id)
                 NodeView(
                     n.id,
-                    I18n.message("card.node", i + 1, n.title, n.status, n.attempts),
+                    "${i + 1}. ${n.title}" + (if (card.planWaits && n.status == NODE_PENDING) "" else " — " + StatusText.of(n.status, n.attempts)),
                     Decisions.forNode(n.status).map { DecisionView(key, it, key !in decisionsInFlight) },
                     Tone.of(n.status),
                 )
             },
             questions = card.openQuestions.map { QuestionView(it.id, it.askedBy, it.body, it.id !in answersInFlight) },
+            planWaits = card.planWaits,
         )
     }
 
@@ -172,7 +178,7 @@ object CardViews {
         if (shown == null) return CardPart.entries.toSet()
         val parts = mutableSetOf<CardPart>()
         if (shown.header != next.header) parts += CardPart.HEADER
-        if (shown.decisions != next.decisions) parts += CardPart.DECISIONS
+        if (shown.decisions != next.decisions || shown.planWaits != next.planWaits) parts += CardPart.DECISIONS
         if (shown.nodesTitle != next.nodesTitle || shown.nodes != next.nodes) parts += CardPart.NODES
         if (shown.questions != next.questions) parts += CardPart.QUESTIONS
         return parts

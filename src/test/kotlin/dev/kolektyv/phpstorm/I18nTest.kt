@@ -45,7 +45,7 @@ class I18nTest {
         I18n.override = "uk"
         assertEquals("Затвердити план", I18n.message("decision.approve"))
         assertEquals("Помилка: з'єднання", I18n.message("error.prefix", "з'єднання"))
-        assertEquals("1. Вузол — running, спроб: 2", I18n.message("card.node", 1, "Вузол", "running", 2))
+        assertEquals("спроб: 2", I18n.message("card.attempts", 2))
     }
 
     @Test

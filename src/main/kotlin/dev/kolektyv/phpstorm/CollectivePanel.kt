@@ -6,7 +6,6 @@ import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
-import com.intellij.openapi.ui.Messages
 import com.intellij.ui.JBColor
 import com.intellij.ui.JBSplitter
 import com.intellij.ui.components.JBLabel
@@ -157,7 +156,23 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
     private val newTaskButton = JButton(I18n.message("task.new"))
     private val openTab = JButton(I18n.message("tab.open"))
     private val header = JBLabel()
-    private val decisionsPanel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0))
+    private val decisionsPanel = JPanel(com.intellij.util.ui.WrapLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(2)))
+    /** Stands before «Approve» while a plan waits: the panel names only the steps, the whole plan is in the room tab. */
+    private val viewPlan = JButton(I18n.message("plan.view")).apply { addActionListener { currentCard?.let(::openPlan) } }
+    /** Why «Approve» is off. */
+    private val planNote = javax.swing.JTextArea().apply {
+        isEditable = false
+        isFocusable = false
+        lineWrap = true
+        wrapStyleWord = true
+        isOpaque = false
+        isVisible = false
+        border = JBUI.Borders.empty()
+        font = JBUI.Fonts.label()
+        foreground = Tone.WAIT.color
+    }
+    /** Reasons of decisions that did not go through: the next question starts with them. */
+    private val reasonDrafts = mutableMapOf<String, String>()
     private val nodesPanel = JPanel(VerticalLayout(JBUI.scale(2)))
     private val questionsPanel = JPanel(VerticalLayout(JBUI.scale(4)))
     /** Reused components by key: a rebuilt part keeps the typed text, the enabled state and the focus. */
@@ -232,6 +247,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             border = JBUI.Borders.empty(4)
             add(header)
             add(decisionsPanel)
+            add(planNote)
             add(nodesPanel)
             add(questionsPanel)
         }
@@ -1274,13 +1290,16 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             I18n.message("panel.header", colored(h.status), PathLinks.escape(h.spend)) + "</html>"
     }
 
-    private fun colored(status: String): String = PathLinks.escape(status).let { s ->
+    private fun colored(status: String): String = PathLinks.escape(StatusText.of(status)).let { s ->
         Tone.of(status)?.let { "<font color=\"#${com.intellij.ui.ColorUtil.toHex(it.color)}\">$s</font>" } ?: s
     }
 
     private fun renderDecisions(view: CardView) {
         decisionsPanel.removeAll()
+        if (view.planWaits) decisionsPanel.add(viewPlan)
         view.decisions.forEach { decisionsPanel.add(decisionButton(it)) }
+        planNote.text = view.decisions.firstNotNullOfOrNull { it.why } ?: ""
+        planNote.isVisible = planNote.text.isNotEmpty()
         refresh(decisionsPanel)
     }
 
@@ -1338,6 +1357,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
             JButton(Decisions.label(d.decision)).apply { addActionListener { onDecisionClick(d.key, d.decision) } }
         }
         b.isEnabled = d.enabled
+        b.toolTipText = d.why?.let(DialogText::plain)
         return b
     }
 
@@ -1440,8 +1460,9 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
 
     // ---- actions ----
 
-    private fun confirm(text: String): Boolean =
-        Messages.showYesNoDialog(project, DialogText.plain(text), I18n.message("product.name"), Messages.getQuestionIcon()) == Messages.YES
+    /** The plan to read before the decision: the tab of the task, or a page where the IDE has no such tab. */
+    private fun openPlan(card: TaskCard) =
+        if (TaskTabs.available()) TaskTabs.open(project, card.id, card.title) else StructurePages.open(project, PlanPage.page(card))
 
     private fun taskKey(id: String) = CardViews.taskKey(id)
     private fun nodeKey(id: String) = CardViews.nodeKey(id)
@@ -1456,12 +1477,18 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         if (key in decisionsInFlight) return
         // The decision belongs to the connection of the click, also through the dialog, the check and the POST.
         val conn = uiConn
-        if (!confirm(I18n.message("confirm.task", Decisions.label(decision), decision, card.title))) return
+        Decisions.refusal(decision, card)?.let {
+            actionStatus.error(it)
+            return renderAction()
+        }
+        val reason = DecisionDialog.ask(project, decision, Decisions.taskQuestion(decision, card), reasonDrafts, key) ?: return
         runDecision(conn, key) { s ->
-            if (decision !in Decisions.forTask(s.api.task(card.id).status)) staleDecision()
+            val now = s.api.task(card.id)
+            if (decision !in Decisions.forTask(now.status)) staleDecision()
+            Decisions.refusal(decision, now)?.let { throw CollectiveApiException(409, "plan_critic_pending", it) }
             s.ensure()
             // the plan of the card that the user read, not of the one read just now: the server compares
-            s.api.decideTask(card.id, decision, CollectiveApi.DEFAULT_REASON, card.planRev)
+            s.api.decideTask(card.id, decision, reason, card.planRev)
         }
     }
 
@@ -1470,13 +1497,13 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         val key = nodeKey(node.id)
         if (key in decisionsInFlight) return
         val conn = uiConn
-        if (!confirm(Decisions.nodeQuestion(decision, node))) return
+        val reason = DecisionDialog.ask(project, decision, Decisions.nodeQuestion(decision, node), reasonDrafts, key) ?: return
         runDecision(conn, key) { s ->
             val fresh = s.api.task(taskId).nodes.firstOrNull { it.id == node.id } ?: staleDecision()
             if (decision !in Decisions.forNode(fresh.status)) staleDecision()
             s.ensure()
             // the node of the card that the user read, not `fresh`: the server compares
-            s.api.decideNode(node, decision, CollectiveApi.DEFAULT_REASON)
+            s.api.decideNode(node, decision, reason)
         }
     }
 
@@ -1488,7 +1515,7 @@ class CollectivePanel(private val project: Project) : JPanel(BorderLayout()), Di
         if (conn != uiConn || !connections.isCurrent(conn)) return
         if (!decisionsInFlight.add(key)) return
         rerenderCard()
-        runAction(conn, I18n.message("done.decision"), onFinish = {
+        runAction(conn, I18n.message("done.decision"), onSuccess = { reasonDrafts -= key }, onFinish = {
             decisionsInFlight -= key
             rerenderCard()
         }, call = call)

@@ -34,7 +34,7 @@ enum class Tone(val id: String, val color: JBColor) {
                     append(none)
                     return
                 }
-                append(v.status, of(v.status)?.let { SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, it.color) } ?: SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                append(StatusText.of(v.status), of(v.status)?.let { SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, it.color) } ?: SimpleTextAttributes.GRAYED_ATTRIBUTES)
                 append("  " + v.title + (v.project?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""))
             }
         }

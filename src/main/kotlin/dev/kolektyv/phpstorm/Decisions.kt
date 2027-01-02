@@ -41,9 +41,31 @@ object Decisions {
             (shown.statusRev?.let { mapOf("status_rev" to it) } ?: emptyMap()) +
             (shown.verifyRev?.takeIf { namesCheck(decision) }?.let { mapOf("verify_rev" to it) } ?: emptyMap())
 
+    /** The server takes at most this many characters of a reason. */
+    const val MAX_REASON = 2000
+
+    /**
+     * A role reads the reason and works by it: the planner — of a rejected plan, the worker — of a step to repeat. The user writes it.
+     * Nobody works by the reason of the other decisions ([CollectiveApi.DEFAULT_REASON] goes there).
+     */
+    fun needsReason(decision: String): Boolean = decision == REJECT || decision == RETRY
+
+    fun reasonFits(text: String?): Boolean = (text?.trim()?.length ?: 0) in 1..MAX_REASON
+
+    /** Why [decision] on [card] cannot be made now though its status allows it; null — it can. */
+    fun refusal(decision: String, card: TaskCard): String? =
+        if (decision == APPROVE && card.planWaits && card.plan.criticPending) I18n.message("plan.critic") else null
+
+    /** The question before a decision on the task of [card]; about a plan — with what the approval covers. */
+    fun taskQuestion(decision: String, card: TaskCard): String = when (decision) {
+        REJECT -> I18n.message("reason.reject", card.title)
+        APPROVE -> I18n.message("confirm.task", label(decision), decision, card.title) + "\n\n" + PlanText.summary(card).joinToString("\n")
+        else -> I18n.message("confirm.task", label(decision), decision, card.title)
+    }
+
     /** The question before a decision on [node]: with the changed check, when the decision is about it too. */
     fun nodeQuestion(decision: String, node: NodeInfo): String =
-        I18n.message("confirm.node", label(decision), decision, node.title) +
+        (if (decision == RETRY) I18n.message("reason.retry", node.title) else I18n.message("confirm.node", label(decision), decision, node.title)) +
             (if (node.verifyRev != null && namesCheck(decision)) "\n\n" + I18n.message("confirm.node_check", node.verifyCommand ?: "—") else "")
 
     /** Retry approves the changed check, accept goes round it; cancel says nothing about it. */
