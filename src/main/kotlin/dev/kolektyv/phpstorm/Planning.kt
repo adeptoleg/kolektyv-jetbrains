@@ -69,7 +69,7 @@ object StepPage {
 
     fun page(s: StepDetails): Page {
         val parts = listOf(
-            null to I18n.message("card.node", "#", s.info.title, s.info.status, s.info.attempts),
+            null to "${s.info.title} — ${StatusText.of(s.info.status, s.info.attempts)}",
             "task.goal" to s.goal, "step.done_when" to s.doneWhen, "step.check" to s.check,
             "step.events" to s.events.joinToString("\n") { "${it.createdAt?.take(16)?.replace('T', ' ') ?: ""}  ${it.actorRole.ifBlank { it.actor }}  ${it.summary}" },
         )

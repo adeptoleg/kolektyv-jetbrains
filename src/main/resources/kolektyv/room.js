@@ -150,22 +150,29 @@
   function decisionButton(d) {
     var b = el('button', null, d.label);
     b.disabled = !d.enabled;
+    if (d.why) b.title = d.why;
     b.addEventListener('click', function () { post({op: 'decide', key: d.key, decision: d.decision}); });
     return b;
   }
 
   function renderCard(c) {
+    var was = card, stick = sticks();
     card = c;
     $('title').textContent = c ? c.title : t('room.loading');
-    $('status-chip').textContent = c ? c.status : '';
+    $('status-chip').textContent = c ? c.statusText || c.status : '';
     $('status-chip').className = c ? tone(c.status) : '';
     $('spend').textContent = c && c.header ? c.header : '';
     var dec = $('decisions');
     dec.replaceChildren();
-    if (c) c.decisions.forEach(function (d) { dec.appendChild(decisionButton(d)); });
-    renderCharts(c);
-    renderNodes(c);
+    // the decision about a plan stands at the plan, not above everything
+    if (c && !c.review) c.decisions.forEach(function (d) { dec.appendChild(decisionButton(d)); });
+    renderPlan(c);
     renderQuestions(c);
+    renderCharts(c);
+    // a plan came: who followed the feed sees it; who reads something else keeps the place (#to-plan leads there)
+    if (c && c.review && !(was && was.review)) { if (!was || stick) main.scrollTop = 0; }
+    else if (stick) main.scrollTop = main.scrollHeight;
+    placed();
   }
 
   /** The same colors as in the lists of the plugin (Tone.of); an unknown status has none. */
@@ -177,18 +184,203 @@
     return '';
   }
 
-  function renderNodes(c) {
-    var box = $('nodes');
-    box.replaceChildren();
-    if (!c || !c.nodes.length) return;
-    box.appendChild(el('h2', null, c.nodesTitle));
-    c.nodes.forEach(function (n) {
-      var row = el('div', 'node' + (n.status === 'blocked' ? ' blocked' : ''));
-      row.appendChild(el('span', null, n.n + '. ' + n.title));
-      row.appendChild(el('span', ('state ' + tone(n.status)).trim(), n.status + ' · ' + n.attempts));
-      n.decisions.forEach(function (d) { row.appendChild(decisionButton(d)); });
+  // ---- plan: what the user decides on (plan_review), later the steps and how far they are ----
+  // What is open stays open across the refreshes: `open` remembers it by key, and the section is rebuilt only when its
+  // data changed (so the selection and the place stay too).
+  var open = {};
+  var planKey = null;
+
+  /** True while the plan is on the screen and the user reads it: new events then never scroll it away. */
+  function readsPlan() {
+    if (!card) return false;
+    var reads = card.review || Object.keys(open).some(function (k) { return open[k] && k.indexOf('run:') === 0 && k !== 'run:all'; });
+    return reads && planShown();
+  }
+  function planShown() { var p = $('plan'); return p.offsetTop + p.offsetHeight > main.scrollTop + 8; }
+
+  /** [box] and a button that opens and closes it; [d] — open until the user says otherwise. */
+  function fold(key, d, label, box) {
+    var b = el('button', 'fold');
+    var mark = el('span', 'mark');
+    b.type = 'button';
+    b.dataset.k = key;
+    b.appendChild(mark);
+    b.appendChild(el('span', null, label));
+    function paint() {
+      var on = key in open ? open[key] : d;
+      mark.textContent = on ? '▾' : '▸';
+      b.setAttribute('aria-expanded', String(on));
+      box.hidden = !on;
+      return on;
+    }
+    var on = paint();
+    b.addEventListener('click', function () { open[key] = on = !on; paint(); placed(); });
+    return b;
+  }
+
+  /** A text with its file links; a long one shows its beginning until the user asks for the rest. */
+  function longText(key, segs) {
+    var wrap = el('div', 'long');
+    var body = el('div', 'body');
+    segments(body, segs);
+    wrap.appendChild(body);
+    var all = body.textContent;
+    if (all.length <= 260 && all.split('\n').length <= 4) return wrap;
+    var b = el('button', 'more');
+    b.type = 'button';
+    b.dataset.k = key;
+    function paint() {
+      body.classList.toggle('clamp', !open[key]);
+      b.textContent = t(open[key] ? 'plan.less' : 'plan.more');
+      b.setAttribute('aria-expanded', String(!!open[key]));
+    }
+    paint();
+    b.addEventListener('click', function () {
+      open[key] = !open[key];
+      paint();
+      // closed from its end: its beginning can be above the screen by now
+      var top = wrap.offsetTop - 60;
+      if (!open[key] && top < main.scrollTop) main.scrollTop = Math.max(0, top);
+      placed();
+    });
+    wrap.appendChild(b);
+    return wrap;
+  }
+
+  /** One named field of a step; nothing for an empty one. */
+  function field(box, label, content) {
+    if (!content) return;
+    var row = el('div', 'field');
+    row.appendChild(el('span', 'label', label));
+    row.appendChild(content);
+    box.appendChild(row);
+  }
+  function mono(text) { return text ? el('code', null, text) : null; }
+
+  function fileList(files) {
+    if (!files || !files.length) return null;
+    var box = el('div', 'files');
+    files.forEach(function (f) {
+      var row = el('div', f.read ? 'file read' : 'file');
+      row.appendChild(el('span', 'act', f.action));
+      segments(row, [f.path]);
       box.appendChild(row);
     });
+    return box;
+  }
+
+  function decisionList(list) {
+    var box = el('div', 'rules');
+    list.forEach(function (d) {
+      var row = el('div', 'rule');
+      row.appendChild(el('span', 'label', d.id + ' '));
+      segments(row, d.text);
+      if (d.basis) row.appendChild(el('span', 'basis', d.basis));
+      if (d.quote) row.appendChild(el('span', 'label', ' «' + d.quote + '»'));
+      box.appendChild(row);
+    });
+    return box;
+  }
+
+  function step(c, n, mode) {
+    var row = el('div', 'step' + (n.child ? ' child' : '') + (n.status === 'blocked' ? ' blocked' : ''));
+    var body = el('div', 'step-body');
+    if (n.goal && n.goal.length) body.appendChild(longText(mode + 'goal:' + n.id, n.goal));
+    field(body, t('roadmap.files'), fileList(n.files));
+    field(body, t('plan.after'), n.after ? el('span', null, n.after) : null);
+    field(body, t('step.check'), mono(n.check));
+    field(body, t('step.done_when'), n.doneWhen && n.doneWhen.length ? longText(mode + 'done:' + n.id, n.doneWhen) : null);
+    field(body, t('plan.rules'), n.rules ? el('span', null, n.rules) : null);
+    var head = el('div', 'step-head');
+    var name = n.n + '. ' + n.title;
+    head.appendChild(body.childNodes.length ? fold(mode + 'step:' + n.id, c.review, name, body) : el('span', 'name', name));
+    // before the approval every step waits: to say it at each one tells nothing
+    if (!(c.review && n.status === 'pending')) head.appendChild(el('span', ('state ' + tone(n.status)).trim(), n.statusText || n.status));
+    n.decisions.forEach(function (d) { head.appendChild(decisionButton(d)); });
+    row.appendChild(head);
+    row.appendChild(body);
+    return row;
+  }
+
+  function part(box, key, d, label, content) {
+    box.appendChild(fold(key, d, label, content));
+    box.appendChild(content);
+  }
+
+  /** What the user should know before the steps: warnings, then what was decided without the user. */
+  function brief(box, c, p) {
+    if (p.summary) box.appendChild(el('div', 'summary', p.summary.join(' · ')));
+    if (p.critic) box.appendChild(el('div', 'note', t('plan.critic')));
+    if (p.uncommitted) {
+      var note = el('div', 'note');
+      if (p.uncommitted.found) {
+        note.appendChild(el('div', null, t('plan.uncommitted')));
+        p.uncommitted.files.forEach(function (f) { var r = el('div', 'file'); segments(r, [f]); note.appendChild(r); });
+        if (p.uncommitted.more) note.appendChild(el('div', null, p.uncommitted.more));
+      }
+      note.appendChild(el('div', null, p.uncommitted.why));
+      box.appendChild(note);
+    }
+  }
+
+  function about(box, c, p, mode) {
+    if (p.undecided && p.undecided.length) part(box, mode + 'undecided', c.review, p.undecidedTitle, decisionList(p.undecided));
+    if (p.human && p.human.length) part(box, mode + 'human', false, p.humanTitle, decisionList(p.human));
+    if (p.deferred && p.deferred.length) {
+      var later = el('div', 'rules');
+      p.deferred.forEach(function (d) {
+        var row = el('div', 'rule', d.title);
+        if (d.why) row.appendChild(el('span', 'label', ' — ' + d.why));
+        later.appendChild(row);
+      });
+      part(box, mode + 'deferred', false, p.deferredTitle, later);
+    }
+    if ((p.goal && p.goal.length) || p.check) {
+      var goal = el('div', 'rules');
+      if (p.goal && p.goal.length) { var text = el('div', 'body'); segments(text, p.goal); goal.appendChild(text); }
+      field(goal, t('plan.task_check'), mono(p.check));
+      part(box, mode + 'task', false, t('plan.task_goal'), goal);
+    }
+  }
+
+  function renderPlan(c) {
+    var box = $('plan');
+    var key = c ? JSON.stringify([c.review, c.plan, c.nodes, c.review ? c.decisions : null]) : '';
+    if (key === planKey) return;
+    planKey = key;
+    var active = document.activeElement;
+    var focused = active && active.dataset && active.dataset.k;
+    var p = (c && c.plan) || {};
+    box.className = c && c.review ? 'review' : '';
+    if (!c || (!c.review && !c.nodes.length)) { box.replaceChildren(); return; }
+    var all = el('div');
+    if (c.review) {
+      var bar = el('div', 'bar');
+      bar.appendChild(el('h2', null, t('plan.title')));
+      var buttons = el('div', 'buttons');
+      c.decisions.forEach(function (d, i) {
+        var b = decisionButton(d);
+        if (i === 0) b.className = 'primary';
+        buttons.appendChild(b);
+      });
+      bar.appendChild(buttons);
+      all.appendChild(bar);
+      brief(all, c, p);
+      about(all, c, p, 'plan:');
+      c.nodes.forEach(function (n) { all.appendChild(step(c, n, 'plan:')); });
+    } else {
+      var rest = el('div');
+      about(rest, c, p, 'run:');
+      c.nodes.forEach(function (n) { if (n.status !== 'blocked') rest.appendChild(step(c, n, 'run:')); });
+      var h = el('h2');
+      h.appendChild(fold('run:all', true, p.progress || '', rest));
+      all.appendChild(h);
+      // a step that waits for the user is never hidden with the others
+      c.nodes.forEach(function (n) { if (n.status === 'blocked') all.appendChild(step(c, n, 'run:')); });
+      all.appendChild(rest);
+    }
+    box.replaceChildren(all);
+    if (focused) box.querySelectorAll('button[data-k]').forEach(function (b) { if (b.dataset.k === focused) b.focus(); });
   }
 
   // Questions are updated in place while the same questions are open, so a textarea being edited keeps its text, its
@@ -295,8 +487,8 @@
       : ('$' + c.spent.toFixed(2) + ' · ' + t('room.budget_none'))));
     box.appendChild(figure(t('room.chart_spend'), s));
 
-    // attempts per node
-    if (c.nodes.length) {
+    // attempts per node, once there are any
+    if (c.nodes.some(function (n) { return n.attempts > 0; })) {
       var max = Math.max.apply(null, c.nodes.map(function (n) { return n.attempts; }).concat([1]));
       var bw = 18, gap = 6, ch = 60;
       var w = c.nodes.length * (bw + gap);
@@ -316,10 +508,17 @@
   // ---- feed ----
   var main = null;
   function atBottom() { return main.scrollTop + main.clientHeight >= main.scrollHeight - 8; }
+  /** The feed follows its end only for who stands there and does not read the plan. */
+  function sticks() { return atBottom() && !readsPlan(); }
+  function placed() {
+    if (atBottom()) $('newer').hidden = true;
+    $('to-plan').hidden = !(card && (card.review || card.nodes.length)) || planShown();
+  }
 
   function addEvents(list) {
     var feed = $('feed');
-    var stick = atBottom();
+    var stick = sticks();
+    var first = !feed.childElementCount;
     list.forEach(function (e) {
       var row = el('div', 'ev');
       row.appendChild(el('span', 'meta', e.time));
@@ -333,7 +532,7 @@
     while (feed.childElementCount > MAX) feed.removeChild(feed.firstElementChild);
     trimImages();
     if (stick) main.scrollTop = main.scrollHeight;
-    else if (list.length) $('newer').hidden = false;
+    else if (list.length && !first && !atBottom()) $('newer').hidden = false;
   }
 
   // ---- messages from the plugin ----
@@ -362,9 +561,11 @@
           $('message').placeholder = t('room.message_hint');
           $('feed-title').textContent = t('room.feed');
           $('newer').textContent = t('room.newer');
+          $('to-plan').textContent = t('plan.view') + ' ↑';
           if (!card) $('title').textContent = t('room.loading');
           break;
         case 'reset':
+          open = {};
           renderCard(null);
           $('feed').replaceChildren();
           trimImages();
@@ -403,7 +604,8 @@
     $('message').addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
     });
-    main.addEventListener('scroll', function () { if (atBottom()) $('newer').hidden = true; });
+    main.addEventListener('scroll', placed);
+    $('to-plan').addEventListener('click', function () { main.scrollTop = 0; placed(); });
     $('newer').addEventListener('click', function () { main.scrollTop = main.scrollHeight; $('newer').hidden = true; });
     // a click on any other link never navigates the room
     document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('a')) e.preventDefault(); }, true);

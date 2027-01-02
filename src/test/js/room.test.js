@@ -95,7 +95,107 @@ const loaded = (doc) => previews(doc).filter((e) => !e.classList.contains('unloa
 const card = (enabled) => ({ type: 'card', card: { id: 't', title: 'T', status: 'running', header: 'h', spent: 1, budget: 3, decisions: [],
   nodesTitle: 'N', nodes: [], questions: [{ id: 'q1', askedBy: 'w', enabled, body: [{ t: 'text', v: 'Q?' }] }] } });
 
+const text = (v) => [{ t: 'text', v }];
+/** A plan that waits for the decision; `change` edits the card. */
+const planCard = (change) => {
+  const c = { id: 't', title: 'T', status: 'plan_review', statusText: 'план чекає', review: true, header: 'h', spent: 1, budget: 3, questions: [],
+    decisions: [{ key: 'task:t', decision: 'approve', label: 'Approve', enabled: true }, { key: 'task:t', decision: 'reject', label: 'Reject', enabled: true }],
+    plan: { goal: text('task goal'), check: 'make test', summary: ['Steps: 2'], progress: '0/2', critic: false, uncommitted: null, human: [], deferred: [],
+      undecided: [{ id: 'D2', text: text('Use SQLite'), basis: 'assumption', quote: null }], undecidedTitle: 'Without you: 1' },
+    nodes: [1, 2].map((n) => ({ id: 'n' + n, n, title: 'Step ' + n, status: 'pending', statusText: 'ще не розпочато', attempts: 0, child: false, decisions: [],
+      goal: text('<b>goal</b> ' + 'x'.repeat(400)), doneWhen: text('done ' + n), check: 'phpunit', after: n === 2 ? '1' : '', rules: n === 1 ? 'D2' : '',
+      files: [{ action: 'change', read: false, path: { t: 'path', v: 'a.php', path: 'a.php', line: null } }] })) };
+  if (change) change(c);
+  return { type: 'card', card: c };
+};
+const button = (doc, key) => doc.root.querySelectorAll('button[data-k]').find((b) => b.dataset.k === key);
+const click = (b) => b.dispatchEvent({ type: 'click' });
+/** Sizes of the page: the plan is 800 high, then comes the feed; the window shows 300. */
+const layout = ($, full) => { $('plan').offsetTop = 0; $('plan').offsetHeight = 800; $('main').clientHeight = 300; $('main').scrollHeight = full; };
+const row = (id) => ({ id, time: 't', kind: 'k', role: 'r', body: text('e' + id) });
+
 const tests = {
+  'a waiting plan shows each step, what was decided without the user, and its buttons'() {
+    const { doc, posted, k, $ } = load();
+    k.receive(planCard());
+    const seen = $('plan').textContent;
+    for (const part of ['Steps: 2', 'Use SQLite', 'assumption', '1. Step 1', '2. Step 2', 'a.php', 'phpunit', 'done 2', 'D2']) assert.ok(seen.includes(part), part);
+    assert.ok(!seen.includes('ще не розпочато') && !seen.includes('pending'), 'a step before the approval has no status');
+    assert.ok(seen.includes('<b>goal</b>') && doc.root.all().every((e) => e.tagName !== 'B'), 'model text is text');
+    assert.strictEqual($('status-chip').textContent, 'план чекає');
+    assert.strictEqual($('decisions').childNodes.length, 0);
+    click($('plan').querySelectorAll('button').find((b) => b.textContent === 'Reject'));
+    assert.deepStrictEqual(posted.pop(), { op: 'decide', key: 'task:t', decision: 'reject' });
+  },
+  'what is opened and closed stays so across refreshes, also when the plan changed'() {
+    const { doc, k, $ } = load();
+    k.receive(planCard());
+    const more = button(doc, 'plan:goal:n1');
+    const body = () => button(doc, 'plan:goal:n1').parentNode.childNodes[0];
+    assert.ok(body().classList.contains('clamp'), 'a long goal starts short');
+    click(more);
+    click(button(doc, 'plan:step:n2'));
+    k.receive(planCard());
+    assert.strictEqual(button(doc, 'plan:goal:n1'), more, 'the same plan is not rebuilt');
+    button(doc, 'plan:goal:n1').focus();
+    k.receive(planCard((c) => { c.nodes[0].title = 'Renamed'; }));
+    assert.ok($('plan').textContent.includes('Renamed') && button(doc, 'plan:goal:n1') !== more);
+    assert.ok(!body().classList.contains('clamp'));
+    assert.strictEqual(button(doc, 'plan:step:n2').attrs['aria-expanded'], 'false');
+    assert.strictEqual(doc.activeElement, button(doc, 'plan:goal:n1'));
+  },
+  'the feed does not scroll a waiting plan away, and follows its end elsewhere'() {
+    const a = load();
+    layout(a.$, 800);
+    a.k.receive(planCard());
+    layout(a.$, 2000);
+    a.k.receive({ type: 'events', events: [row(1)] });
+    assert.strictEqual(a.$('main').scrollTop, 0);
+    // short feed: the end of the page still shows the end of the plan
+    a.$('main').scrollTop = 600; layout(a.$, 900);
+    a.k.receive({ type: 'events', events: [row(2)] });
+    assert.strictEqual(a.$('main').scrollTop, 600);
+    // below the plan the user follows the feed again
+    a.$('main').scrollTop = 1700; layout(a.$, 2000);
+    a.$('main').dispatchEvent({ type: 'scroll' });
+    assert.strictEqual(a.$('to-plan').hidden, false);
+    a.k.receive({ type: 'events', events: [row(3)] });
+    assert.strictEqual(a.$('main').scrollTop, 2000);
+    const b = load();
+    b.$('main').clientHeight = 300; b.$('main').scrollHeight = 300;
+    b.k.receive(card(true));
+    b.$('main').scrollHeight = 300;
+    b.k.receive({ type: 'events', events: [row(1)] });
+    assert.strictEqual(b.$('main').scrollTop, 300);
+  },
+  'a plan that arrives while the user follows the feed comes into view'() {
+    const { k, $ } = load();
+    k.receive(card(true));
+    layout($, 2000); $('plan').offsetHeight = 40; $('main').scrollTop = 1700;
+    k.receive(planCard());
+    assert.strictEqual($('main').scrollTop, 0);
+  },
+  'while the plan critic works the approval is off and the page says why'() {
+    const { k, $ } = load();
+    k.receive(planCard((c) => { c.plan.critic = true; c.decisions[0].enabled = false; c.decisions[0].why = 'critic works'; }));
+    const b = $('plan').querySelectorAll('button').find((x) => x.textContent === 'Approve');
+    assert.ok(b.disabled && b.title === 'critic works');
+    assert.ok($('plan').textContent.includes('plan.critic'));
+  },
+  'a running task keeps its steps short, and a blocked one in sight when they are closed'() {
+    const { doc, k, $ } = load();
+    const running = planCard((c) => {
+      c.status = 'running'; c.review = false; c.plan.progress = 'Done 0 of 2';
+      c.nodes[1].status = 'blocked'; c.nodes[1].decisions = [{ key: 'node:n2', decision: 'retry', label: 'Retry', enabled: true }];
+    });
+    k.receive(running);
+    assert.strictEqual(button(doc, 'run:step:n1').attrs['aria-expanded'], 'false');
+    assert.strictEqual($('decisions').childNodes.length, 2);
+    click(button(doc, 'run:all'));
+    const hidden = (e) => { for (let n = e; n; n = n.parentNode) if (n.hidden) return true; return false; };
+    assert.ok(hidden(button(doc, 'run:step:n1')) && !hidden(button(doc, 'run:step:n2')));
+    assert.ok(!hidden($('plan').querySelectorAll('button').find((b) => b.textContent === 'Retry')));
+  },
   'a status has the color of its meaning, an unknown one has none'() {
     const { k, $ } = load();
     const shown = (status) => {

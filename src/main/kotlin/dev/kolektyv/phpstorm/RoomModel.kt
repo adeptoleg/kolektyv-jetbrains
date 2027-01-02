@@ -38,14 +38,24 @@ object RoomModel {
         "id" to card.id,
         "title" to card.title,
         "status" to card.status,
-        "header" to view.header?.let { I18n.message("panel.header", it.status, it.spend) },
+        "statusText" to StatusText.of(card.status),
+        "review" to card.planWaits,
+        "header" to view.header?.let { I18n.message("panel.header", StatusText.of(it.status), it.spend) },
         "spent" to card.spentUsd,
         "budget" to card.budgetUsd,
         "decisions" to view.decisions.map(::decision),
-        "nodesTitle" to view.nodesTitle,
+        "plan" to plan(card, exists),
         "nodes" to card.nodes.mapIndexed { i, n ->
             mapOf(
                 "id" to n.id, "n" to i + 1, "title" to n.title, "status" to n.status, "attempts" to n.attempts,
+                "statusText" to StatusText.of(n.status, n.attempts),
+                "child" to (n.parentId != null),
+                "goal" to text(n.goal, exists),
+                "doneWhen" to text(n.doneWhen, exists),
+                "files" to PlanText.files(n).map { mapOf("action" to PlanText.action(it.action), "read" to (it.action == "read"), "path" to file(it.path, exists)) },
+                "after" to PlanText.after(n, card),
+                "check" to MarkdownText.visible(n.verifyCommand ?: card.plan.verifyCommand ?: ""),
+                "rules" to card.plan.decisionMap[n.id].orEmpty().joinToString(", "),
                 "decisions" to (view.nodes.firstOrNull { it.id == n.id }?.decisions ?: emptyList()).map(::decision),
             )
         },
@@ -55,8 +65,42 @@ object RoomModel {
     )
 
     private fun decision(d: DecisionView) = mapOf(
-        "key" to d.key, "decision" to d.decision, "label" to Decisions.label(d.decision), "enabled" to d.enabled,
+        "key" to d.key, "decision" to d.decision, "label" to Decisions.label(d.decision), "enabled" to d.enabled, "why" to d.why,
     )
+
+    /** What the user decides on, besides the steps: the plan section of the page. */
+    private fun plan(card: TaskCard, exists: ((String) -> Boolean)?): Map<String, Any?> {
+        val p = card.plan
+        fun decisions(of: List<PlanDecision>) = of.map {
+            mapOf("id" to it.id, "text" to text(it.text, exists), "basis" to if (it.byHuman) null else PlanText.basis(it.basis), "quote" to it.quote?.let(MarkdownText::visible))
+        }
+        return mapOf(
+            "goal" to text(p.goal, exists),
+            "check" to MarkdownText.visible(p.verifyCommand ?: ""),
+            "summary" to PlanText.summary(card),
+            "progress" to PlanText.progress(card),
+            "critic" to p.criticPending,
+            "uncommitted" to p.uncommitted?.let { u ->
+                mapOf("files" to u.files.map { file(it, exists) }, "more" to (u.count - u.files.size).takeIf { it > 0 }?.let { I18n.message("plan.more_files", it) },
+                    "found" to (u.count > 0), "why" to MarkdownText.visible(u.why))
+            },
+            "undecided" to decisions(p.undecided),
+            "undecidedTitle" to I18n.message("plan.undecided", p.undecided.size),
+            "human" to decisions(p.decisions - p.undecided.toSet()),
+            "humanTitle" to I18n.message("plan.human", p.decisions.size - p.undecided.size),
+            "deferred" to p.deferred.map { mapOf("title" to MarkdownText.visible(it.title), "why" to MarkdownText.visible(it.why)) },
+            "deferredTitle" to I18n.message("plan.deferred", p.deferred.size),
+        )
+    }
+
+    /** [segments] of a text that the user approves: hidden characters are shown, and an image stays a link (the plan is read, not looked at). */
+    private fun text(raw: String, exists: ((String) -> Boolean)?): List<Map<String, Any?>> =
+        segments(MarkdownText.visible(raw.replace("\r\n", "\n").trim()), exists).map { if (it["t"] == "image") it + ("t" to "path") + ("line" to null) else it }
+
+    /** One file name: a link when the project has the file now (a step can create it), else plain text. */
+    private fun file(path: String, exists: ((String) -> Boolean)?): Map<String, Any?> = MarkdownText.visible(path).let {
+        if (it == path && exists?.invoke(path) == true) mapOf("t" to "path", "path" to path, "line" to null, "v" to path) else mapOf("t" to "text", "v" to it)
+    }
 
     fun event(e: FeedEvent, exists: ((String) -> Boolean)?, zone: ZoneId = ZoneId.systemDefault()): Map<String, Any?> = mapOf(
         "id" to e.id,
@@ -72,13 +116,72 @@ object RoomModel {
     val TEXT_KEYS = listOf(
         "room.loading", "room.send", "room.message_hint", "room.answer", "room.answer_hint", "room.questions",
         "room.feed", "room.chart_spend", "room.chart_attempts", "room.budget_none", "room.image_failed",
-        "room.newer",
+        "room.newer", "plan.title", "plan.view", "plan.after", "plan.rules", "plan.task_check", "plan.more", "plan.less",
+        "plan.critic", "plan.uncommitted", "plan.task_goal", "task.goal", "roadmap.files", "step.check", "step.done_when",
     )
 
     /** The page script argument: JSON that is also a JavaScript expression (HTML characters escaped). */
     fun json(value: Any?): String = GSON.toJson(value)
 
     private val GSON: Gson = GsonBuilder().serializeNulls().create()
+}
+
+/** Pure: the words about a plan that waits for the user, one for the page of the room, the questions and [PlanPage]. */
+object PlanText {
+    /** How much the plan is, and how much of it was decided without the user. */
+    fun summary(card: TaskCard): List<String> = listOfNotNull(
+        I18n.message("plan.sum_steps", card.nodes.size),
+        card.nodes.flatMap { it.files }.filter { it.action != "read" }.map { it.path }.toSet().size.takeIf { it > 0 }?.let { I18n.message("plan.sum_files", it) },
+        card.plan.undecided.size.takeIf { it > 0 }?.let { I18n.message("plan.undecided", it) },
+    )
+
+    /** Steps that are done, of the steps that do work (a split step gave its work to its parts). */
+    fun progress(card: TaskCard): String {
+        val work = card.nodes.filter { it.status != "split" && it.status != TaskStatuses.CANCELLED }
+        return I18n.message("plan.progress", work.count { it.status == TaskStatuses.DONE }, work.size)
+    }
+
+    /** Files that change come first. */
+    fun files(n: NodeInfo): List<PlanFile> = n.files.sortedBy { it.action == "read" }
+
+    fun action(action: String): String = if (action in setOf("create", "modify", "read")) I18n.message("plan.file_$action") else action
+
+    fun basis(basis: String): String = if (basis in setOf("repository", "assumption")) I18n.message("plan.basis_$basis") else basis
+
+    /** The numbers of the steps that [n] waits for. */
+    fun after(n: NodeInfo, card: TaskCard): String =
+        n.dependsOn.joinToString(", ") { id -> card.nodes.indexOfFirst { it.id == id }.let { if (it < 0) "?" else "${it + 1}" } }
+}
+
+/** Pure: the plan as a Markdown page, for an IDE without the room tab (no JCEF). Model texts stay in fences. */
+object PlanPage {
+    fun page(card: TaskCard): Page {
+        val p = card.plan
+        val out = StringBuilder()
+        fun part(title: String, text: String, level: Int = 2) {
+            if (text.isNotBlank()) out.append("#".repeat(level)).append(' ').append(title).append("\n\n").append(MarkdownText.fenced(text)).append('\n')
+        }
+        out.append(PlanText.summary(card).joinToString("  \n")).append("\n\n")
+        if (p.criticPending) out.append(I18n.message("plan.critic")).append("\n\n")
+        p.uncommitted?.let { u ->
+            part(if (u.count > 0) I18n.message("plan.uncommitted") else "!",
+                (u.files + listOfNotNull((u.count - u.files.size).takeIf { it > 0 }?.let { I18n.message("plan.more_files", it) }) + u.why).joinToString("\n"))
+        }
+        part(I18n.message("plan.undecided", p.undecided.size), p.undecided.joinToString("\n") { "${it.id}. ${it.text} (${PlanText.basis(it.basis)})" })
+        card.nodes.forEachIndexed { i, n ->
+            part("${i + 1}", n.title)
+            part(I18n.message("roadmap.files"), PlanText.files(n).joinToString("\n") { "${PlanText.action(it.action)}  ${it.path}" }, 3)
+            part(I18n.message("plan.after"), PlanText.after(n, card), 3)
+            part(I18n.message("step.check"), n.verifyCommand ?: p.verifyCommand ?: "", 3)
+            part(I18n.message("step.done_when"), n.doneWhen, 3)
+            part(I18n.message("task.goal"), n.goal, 3)
+        }
+        val mine = p.decisions.filter { it.byHuman }
+        part(I18n.message("plan.human", mine.size), mine.joinToString("\n") { "${it.id}. ${it.text}" + (it.quote?.let { q -> " «$q»" } ?: "") })
+        part(I18n.message("plan.deferred", p.deferred.size), p.deferred.joinToString("\n") { it.title + " — " + it.why })
+        part(I18n.message("plan.task_goal"), p.goal)
+        return Page(I18n.message("planning.plan") + " " + card.title, out.toString())
+    }
 }
 
 /** A request of the page ([RoomRequests.parse]). */

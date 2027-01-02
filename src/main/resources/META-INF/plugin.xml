@@ -12,7 +12,7 @@ repository and checks it itself. Decisions stay with you. This plugin brings the
 <ul>
   <li>live feed of the task: who does what, which files change;</li>
   <li>open questions of the roles — answer them without leaving the editor;</li>
-  <li>approve or reject the plan, pause or resume a task, decide on a blocked step;</li>
+  <li>read the whole plan — steps, files, checks, what was decided without you — then approve or reject it; pause or resume a task, decide on a blocked step;</li>
   <li>file paths in the feed open the file at the line;</li>
   <li>notifications when a question, a plan or a blocked step waits for you;</li>
   <li>each task in its own editor tab, with charts and project images; only the tasks of the open project;</li>
@@ -34,6 +34,13 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>A plan that waits for you is the first thing in the tab of the task, above the feed: what was decided without you, your
+      uncommitted changes in the same files, and each step with its goal, files, order, check and «done when». New events do not scroll it
+      away, and what you opened stays open. The tool window has «View plan» next to Approve (needs a current Kolektyv server; an
+      older one shows less).</li>
+  <li>Reject of a plan and retry of a step ask what to change: the planner or the worker reads your words. Approve is off while the
+      plan critic still works, and the tab says so.</li>
+  <li>Statuses in the room of a task are words, not codes; attempts show only when there were any.</li>
   <li>When a task starts, the Collective can open the main folder of its project in a new window, without a question: only a project that
       you opened in this IDE before, never the folder of a task (needs a current Kolektyv server and the MCP Server of the IDE).</li>
   <li>«Planning»: a button opens the proposals of agents to the plan, and the open proposal has Approve and Reject above its text.
