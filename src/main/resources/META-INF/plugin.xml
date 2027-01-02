@@ -17,7 +17,8 @@ repository and checks it itself. Decisions stay with you. This plugin brings the
   <li>notifications when a question, a plan or a blocked step waits for you;</li>
   <li>each task in its own editor tab, with charts and project images; only the tasks of the open project;</li>
   <li>«New task» with a choice of the work scheme and the models of its roles;</li>
-  <li>planning: what waits for you, the development plan of the project with the tasks of each item, search and filter, who works now,
+  <li>planning: what waits for you, the development plan of the project with the tasks of each item, search, filters and order by
+      benefit and date, who works now,
       the proposals of agents, which you approve or reject;</li>
   <li>«Consultant»: a short question about the code, answered by one read-only model session or by your own Claude or Codex agent of the IDE;</li>
   <li>knowledge and documentation: the project description, the map of the modules, the data models, the documents of the
@@ -34,6 +35,9 @@ automatic from the system language or chosen in the settings.</p>
 ]]></description>
     <change-notes><![CDATA[
 <ul>
+  <li>«Planning»: order the plan by benefit, by benefit divided by effort, by the day an item was added or last changed, and show only
+      scored items, items from a benefit of 50 or 75, or items added or changed in the last 7 or 30 days. It works together with the
+      filter by status; the plan says how many items are hidden (needs a current Kolektyv server).</li>
   <li>When a task starts, the Collective can open the main folder of its project in a new window, without a question: only a project that
       you opened in this IDE before, never the folder of a task (needs a current Kolektyv server and the MCP Server of the IDE).</li>
   <li>«Planning»: a button opens the proposals of agents to the plan, and the open proposal has Approve and Reject above its text.

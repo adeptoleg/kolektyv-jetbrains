@@ -87,7 +87,7 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
     override fun tearDown() {
         try {
             I18n.override = null
-            CollectiveSettings.getInstance().planFilter = RoadmapFilter.ALL
+            CollectiveSettings.getInstance().loadState(CollectiveSettings.State())
         } finally {
             super.tearDown()
         }
@@ -140,6 +140,72 @@ class RoadmapPaneTest : BasePlatformTestCase(), RoadmapHost, RoadmapDialogs {
         later.bind("p1")
         answers.last()("p1", ready)
         assertEquals(listOf("План розвитку, редакція 21", "Ядро продажу", "Оплата"), later.rows())
+    }
+
+    private fun scored(version: Int, tax: Int, facts: Boolean = true) = RoadmapState(ready.map!!.copy(active = plan.copy(version = version, facts = facts,
+        items = listOf(plan.items[0].copy(items = listOf(pay.copy(benefit = 60), plan.items[0].items[1].copy(benefit = tax)))))))
+
+    private fun RoadmapPane.selected(): String? = tree.tree.selectionPath?.lastPathComponent?.toString()?.removePrefix("SideNode(text=")?.substringBefore(", hint")
+
+    fun testTheOrderAndTheSelectedItemOutliveANewPlan() {
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", scored(21, 40))
+        p.pick("Оплата")
+        p.order.selectedItem = PlanOrder.BENEFIT
+        assertEquals(listOf("План розвитку, редакція 21", "Оплата", "Податки", "Ядро продажу"), p.rows())
+        assertEquals("the same item in the flat list", "Оплата", p.selected())
+        p.load()
+        answers.last()("p1", scored(22, 90))
+        assertEquals(listOf("План розвитку, редакція 22", "Податки", "Оплата", "Ядро продажу"), p.rows())
+        assertEquals("Оплата", p.selected())
+        assertTrue("Змінити пункт" in p.shownButtons())
+
+        val later = pane()
+        later.bind("p1")
+        answers.last()("p1", scored(22, 90))
+        assertEquals("remembered", p.rows(), later.rows())
+        p.tree.tree.collapseRow(0)
+        p.tree.tree.expandRow(0)
+        p.pick("Оплата")
+        p.order.selectedItem = PlanOrder.PLAN
+        assertEquals("Оплата", p.selected())
+        assertEquals("its section is open", listOf("План розвитку, редакція 22", "Ядро продажу", "Оплата", "Податки"), p.rows())
+    }
+
+    fun testTheFiltersAreResetByOneButtonAndTheOrderStays() {
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", scored(21, 40))
+        assertFalse("Скинути фільтри" in p.shownButtons())
+        p.order.selectedItem = PlanOrder.BENEFIT
+        assertFalse("an order hides nothing", "Скинути фільтри" in p.shownButtons())
+        p.benefit.selectedItem = PlanBenefit.HIGH
+        p.filter.selectedItem = RoadmapFilter.ACTIVE
+        assertEquals(listOf("План розвитку, редакція 21", "Таких пунктів у плані немає"), p.rows())
+        assertTrue("Скинути фільтри" in p.shownButtons())
+        p.resetFilters()
+        assertEquals(listOf("План розвитку, редакція 21", "Оплата", "Податки", "Ядро продажу"), p.rows())
+        assertEquals(listOf(RoadmapFilter.ALL, PlanBenefit.ANY, PlanOrder.BENEFIT),
+            CollectiveSettings.getInstance().let { listOf(it.planFilter, it.planBenefit, it.planOrder) })
+        assertFalse("Скинути фільтри" in p.shownButtons())
+    }
+
+    fun testAnOlderServerLeavesTheTabAsItWasAndTheChoiceWaits() {
+        CollectiveSettings.getInstance().planOrder = PlanOrder.BENEFIT
+        CollectiveSettings.getInstance().planPeriod = PlanPeriod.ADDED_7
+        val p = pane()
+        p.bind("p1")
+        answers.last()("p1", scored(21, 40, facts = false))
+        assertEquals("the plan as before", listOf("План розвитку, редакція 21", "Ядро продажу"), p.rows())
+        assertFalse(p.order.isEnabled || p.benefit.isEnabled || p.period.isEnabled)
+        assertTrue(p.filter.isEnabled)
+        assertEquals(PlanOrder.PLAN, p.order.selectedItem)
+        assertTrue(p.order.toolTipText.contains("оновіть Колектив"))
+        p.load()
+        answers.last()("p1", scored(21, 40))
+        assertEquals("a newer server: the choice is back", listOf<Any?>(PlanOrder.BENEFIT, PlanPeriod.ADDED_7), listOf(p.order.selectedItem, p.period.selectedItem))
+        assertTrue(p.order.isEnabled && p.order.toolTipText == null)
     }
 
     fun testASearchShowsTheNewestAnswerAndAnEmptyFieldThePlan() {
