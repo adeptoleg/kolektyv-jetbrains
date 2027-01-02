@@ -71,6 +71,9 @@ class PlanOrderTest {
         assertTrue(PlanPeriod.CHANGED_7.fits(item("x", added = "2026-01-01", changed = "2027-01-02"), today))
         assertTrue("no date, no filter", PlanPeriod.ANY.fits(item("x"), today))
         assertFalse(PlanPeriod.ADDED_30.fits(item("x"), today))
+        val old = item("x", added = "2027-01-01", exact = false, changed = "2027-01-01")
+        assertFalse("«yesterday or earlier» is not new", PlanPeriod.ADDED_7.fits(old, today) || PlanPeriod.ADDED_30.fits(old, today))
+        assertTrue("the date of the change is exact", PlanPeriod.CHANGED_7.fits(old, today))
     }
 
     private val nested = state(

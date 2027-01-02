@@ -49,7 +49,10 @@ enum class PlanBenefit(override val id: String, private val min: Int?) : PlanCho
     }
 }
 
-/** Items added or changed in the last [days] days, today included; an item without that date fits only [ANY]. */
+/**
+ * Items added or changed in the last [days] days, today included; an item without that date fits only [ANY]. So does one whose
+ * date of adding is «that day or earlier» ([RoadmapItem.addedExact]): it can be months old, and the filter promises new items.
+ */
 enum class PlanPeriod(override val id: String, val fact: PlanFact?, private val days: Int) : PlanChoice {
     ANY("any", null, 0),
     ADDED_7("added7", PlanFact.ADDED, 7), ADDED_30("added30", PlanFact.ADDED, 30),
@@ -64,6 +67,7 @@ enum class PlanPeriod(override val id: String, val fact: PlanFact?, private val 
     /** No upper border: the server can be a time zone ahead of the user, where the next day has begun. */
     fun fits(i: RoadmapItem, today: LocalDate): Boolean {
         if (fact == null) return true
+        if (fact == PlanFact.ADDED && !i.addedExact) return false
         val day = (if (fact == PlanFact.ADDED) i.added else i.changed) ?: return false
         return day > today.minusDays(days.toLong())
     }
